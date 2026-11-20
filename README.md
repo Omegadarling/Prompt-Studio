@@ -1,4 +1,6 @@
-# Prompt Studio — 1.28.0
+# Prompt Studio — 1.29.0
+
+**Timeline** edits the timing of every part of a script again. Each timed action has **Start**, **End** and **Duration** fields and can be dragged. A shot whose actions overlap, such as a line spoken during an action, used to be shown read-only; it now gets a bar for each action, and applying a change rewrites only the numbers you changed. Ordinary wording such as "one hand" or "three steps" no longer locks a shot. See *Adjust timing in Timeline view* below.
 
 **Fix issues with AI** now knows how to fix what it reports. Every format issue is sent to the model together with a concrete built-in instruction (for example, exactly what a summary must start with, or where `[Shot 1]` goes), so you no longer need to write that guidance yourself. In a storyboard, a wrong or unrecognized task label at the start of a summary is corrected automatically, without a model request.
 
@@ -26,11 +28,20 @@ Turn a video brief into an editable MiniMax H3 prompt, or a script for ComfyUI's
 
 ## Adjust timing in Timeline view
 
-After generating or pasting a script, choose **Timeline** above the output. Each shot has a row of action blocks; storyboard rows stay inside their original chunks. Drag a block to change its order, or drag a shared edge to give one part more time and its neighbor less. The selected block also has a duration field and Move earlier/Move later buttons for precise or keyboard edits. The total shot and clip length stays fixed.
+After generating or pasting a script, choose **Timeline** above the output. Each shot is listed with its timed actions; storyboard shots stay inside their original chunks. Select an action and type its **Start** and **End** (or **Duration**) in seconds, or drag it. Tab moves to the next field. The total shot and clip length stays fixed.
 
-Timeline edits are staged. Choose **Apply changes** to write the new order and cue times into the output and return to Script, or **Discard changes** to keep the original. Choosing Script with pending edits asks you to apply or discard first. Applying runs the normal format check without an AI request. Save the project after applying to keep the result.
+A shot is shown in one of two ways:
 
-This is a simple script timing editor. It leaves composition text, reference definitions, dialogue wording, sound fields, shared continuity, and source input in place. Blocks cannot move between shots or storyboard chunks. Untimed prose may be split into parts with clearly marked estimated timings; just opening the timeline changes nothing. Unsupported or overlapping timings remain visible with an explanation and can still be edited in Script view. Review continuity after rearranging actions.
+- **Blocks that share time**, when its actions follow one another. The blocks fill the shot. Changing a start or an end moves the edge shared with the neighboring block, so one part gets more time and the other less. Drag a block, or use Move earlier and Move later, to change the order.
+- **A bar for each action**, when actions overlap (a line spoken during an action, two things at once), are written out of time order, or carry a time outside the shot. Every action has its own start and end. Drag the bar to move it, or drag an edge to change where it starts or ends; a dragged time lands on a tenth of a second, and exact values can be typed. Other actions do not move, and the script keeps its wording and order: only the numbers you changed are rewritten.
+
+Choose **Time each action separately** above a shot of blocks to switch it to bars, for example to leave a pause between two actions or to let them overlap. **Back to blocks that share time** switches back. Switching resets that shot's unapplied changes; changes to other shots are kept.
+
+An action timed outside its shot, or ending before it starts, is marked **needs new times**. Select it and set times inside the shot to correct it.
+
+Timeline edits are staged. Choose **Apply & return to script** to write the new cue times, and any new order, into the output, or **Discard & return to script** to keep the original. Choosing Script with pending edits asks you to apply or discard first. Applying runs the normal format check without an AI request. Save the project after applying to keep the result.
+
+This is a simple script timing editor. It leaves composition text, reference definitions, dialogue wording, sound fields, shared continuity, and source input in place. Blocks cannot move between shots or storyboard chunks. Untimed prose may be split into parts with clearly marked estimated timings; just opening the timeline changes nothing. A shot is read-only, with its full text shown, only when there is nothing safe to retime: no `[Shot 1]` heading, shot cuts that do not form a valid order, unclosed dialogue or quotes, a single untimed sentence, or untimed prose that words its own times ("after two seconds"). Fix those in Script view. Review continuity after retiming or rearranging actions.
 Fresh browser workspaces start in **ComfyUI Storyboard Director**. Use **Output format** to switch to an ordinary H3 prompt. Saved projects reopen in their saved format.
 
 Drag the divider between the brief and output to give either side more room. The split is remembered in this browser. Focus the divider to use Left/Right arrow keys; press Enter or double-click to restore equal widths. Small screens keep the stacked layout.
@@ -161,7 +172,7 @@ Write times in your brief using the **whole video's clock**. Fresh storyboard ge
 
 Continuing visual ranges are split at chunk joins and actual camera cuts without restarting their onset. Untimed events receive estimated timing for review. A chunk boundary does not itself request a camera cut. Two nominal 15-second chunks deliver **29.25 seconds**, so an explicit event ending at 30 seconds requires another chunk or revised timing. The app reports that conflict before generation instead of shortening the event. Recognized numeric source cues remain protected; when intentionally changing one in editing instructions, identify both its old and new times. Dialogue spanning a join needs separately timed exact-word segments; it is never mechanically duplicated or cut in half.
 
-Timeline keeps the complete narrative visible even when a shot has missing headings, overlapping cues or invalid timing. Those rows show read-only cards with the original cues and full action text; safe rows remain editable. Fix the listed issue or generate again to make a read-only row editable. Opening Timeline, no-op Apply and Discard preserve the script. Actions omitted by the model cannot be recovered by the editor, so continue reviewing story coverage and meaning.
+Timeline shows overlapping cues, such as a line spoken during an action, as separate bars that can each be retimed, and flags a cue with invalid timing for correction. A shot with a missing heading, invalid cuts or unclosed dialogue shows read-only cards with the original cues and full action text; fix the listed issue or generate again to make it editable. Opening Timeline, no-op Apply and Discard preserve the script. Actions omitted by the model cannot be recovered by the editor, so continue reviewing story coverage and meaning.
 
 To use the result:
 

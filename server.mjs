@@ -20,7 +20,7 @@ import { prepareRepair, repairPrepared } from './repair.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 const CLOUD_REWRITE_TIMEOUT_MS = 5 * 60 * 1000;
-export const VERSION = '1.28.0';
+export const VERSION = '1.29.0';
 export const APP_ID = 'minimax-h3-prompt-studio';
 const SOURCES = [
   { label: 'Base & keyframe guide', url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md' },

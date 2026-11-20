@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTimeline, resizeTimelineBeat, moveTimelineBeat, applyTimeline } from '../timeline.mjs';
+import { parseTimeline, resizeTimelineBeat, moveTimelineBeat, setTimelineBeatTimes, setTimelineTrackMode, changedTimelineTracks, applyTimeline } from '../timeline.mjs';
 import { validateOutput } from '../prompting.mjs';
 import { validateStoryboard, normalizeJob, storyboardPlan } from '../storyboard.mjs';
 
@@ -94,11 +94,8 @@ test('editing one shot preserves other shots, cut anchors, preamble, reference d
   assert.equal(result.slice(result.indexOf('overall_soundscape:')), source.slice(source.indexOf('overall_soundscape:')));
 });
 
-test('unsupported overlaps, noncanonical times, malformed cut windows and incomplete quotes remain unchanged', () => {
+test('noncanonical times, malformed cut windows and incomplete quotes remain unchanged', () => {
   const bodies = [
-    '[Shot 1] A robot stands. From 0 to 3 seconds, it waves. From 2 to 5 seconds, it bows.',
-    '[Shot 1] A robot stands. From 4 to 2 seconds, it waves.',
-    '[Shot 1] A robot stands. At -1 seconds, it waves.',
     '[Shot 1] A robot stands. At 2–3 seconds, it waves. It bows.',
     '[Shot 1] A robot stands. Between 1 and 3 seconds, it waves. It bows.',
     '[Shot 1] A robot stands. At 00:02.000, it waves. It bows.',
@@ -171,8 +168,15 @@ test('rounded storyboard endpoint cues are accepted then kept inside the actual 
     const result = applyTimeline(moveTimelineBeat(model, track.id, track.beats[1].id, 2)).text;
     const cues = [...result.slice(result.indexOf('[chunk 2]')).matchAll(/From ([\d.]+) to ([\d.]+) seconds/g)];
     assert.ok(cues.every(cue => Number(cue[1]) >= 22 / 24 && Number(cue[2]) <= end));
-    const invalid = source.replace('From 0.917', 'From 0.916');
-    assert.equal(parseTimeline(invalid, options).tracks[1].editable, false, 'discarded overlap is still protected');
+    // A cue the script starts inside the discarded overlap is flagged for correction, and no edit can put one there.
+    const invalid = parseTimeline(source.replace('From 0.917', 'From 0.916'), options), flagged = invalid.tracks[1];
+    assert.equal(flagged.mode, 'free');
+    assert.deepEqual(flagged.beats.map(beat => beat.valid), [false, true]);
+    assert.ok(invalid.warnings.some(warning => /Chunk 2 · Shot 1: one timed action falls outside this shot/.test(warning)));
+    assert.throws(() => setTimelineBeatTimes(invalid, flagged.id, 'cue-1', 0.5, 1.3), /inside its shot/);
+    assert.throws(() => setTimelineBeatTimes(invalid, flagged.id, 'cue-1', undefined, 1.2), /inside its shot/, 'the misplaced start cannot be kept');
+    const corrected = applyTimeline(setTimelineBeatTimes(invalid, flagged.id, 'cue-1', 0.917, undefined)).text;
+    assert.equal(corrected, source, 'a start typed at the rounded window edge is written at that edge, and the end keeps its text');
   }
 });
 
@@ -199,16 +203,20 @@ test('a lone range or estimated action can be shortened into an empty gap withou
     assert.equal(applyTimeline(reopened).text, result);
     assert.match(applyTimeline(resize(reopened, 4)).text, /From 0\.000 to 4\.000 seconds/);
   }
+  // A lone moment has no neighbour to share time with, so it is timed on its own.
   const pointSource = h3('[Shot 1] A robot stands. At 0 seconds, it waves.');
-  const pointModel = parse(pointSource);
-  assert.equal(pointModel.tracks[0].editable, false);
+  const pointModel = parse(pointSource), pointTrack = pointModel.tracks[0];
+  assert.equal(pointTrack.editable, true);
+  assert.equal(pointTrack.mode, 'free');
+  assert.equal(pointTrack.switchable, false);
   assert.equal(applyTimeline(pointModel).text, pointSource);
+  assert.equal(applyTimeline(setTimelineBeatTimes(pointModel, pointTrack.id, 'cue-1', 2)).text, pointSource.replace('At 0 seconds', 'At 2.000 seconds'));
+  assert.throws(() => resizeTimelineBeat(pointModel, pointTrack.id, 'cue-1', 1), /no duration/);
 });
 
 test('unsafe or incomplete tracks retain complete read-only action previews and exact cue wording', () => {
   const cases = [
-    '[Shot 1] A robot stands. From 0 to 3 seconds, it waves. From 2 to 5 seconds, it bows.',
-    '[Shot 1] A robot stands. From 13.918 to 20.100 seconds, it walks. From 20.200 to 30.000 seconds, it waves.',
+    'A robot stands. From 13.918 to 20.100 seconds, it walks. From 20.200 to 30.000 seconds, it waves.',
     'A robot stands. From 0 to 2 seconds, it waves. From 2 to 5 seconds, it bows.',
     '[Shot 1] A robot stands. Between 1 and 3 seconds, it waves. It bows.',
     '[Shot 1] A robot stands. From 0 to 2 seconds, it says <d>[English] Unclosed words.',
@@ -223,7 +231,7 @@ test('unsafe or incomplete tracks retain complete read-only action previews and 
     assert.equal(applyTimeline(model).text, source);
     assert.throws(() => moveTimelineBeat(model, track.id, track.previewBlocks[0].id, 0));
   }
-  const track = parse(h3(cases[1])).tracks[0];
+  const track = parse(h3(cases[0])).tracks[0];
   assert.deepEqual(track.previewBlocks.filter(block => block.timingText).map(block => block.timingText), ['From 13.918 to 20.100 seconds,', 'From 20.200 to 30.000 seconds,']);
 });
 
@@ -257,4 +265,203 @@ test('contractions inside straight and curly speech quotes never become timing c
     assert.equal(blocks(model).length, 2);
     assert.equal(applyTimeline(model).text, source);
   }
+});
+
+const overlapping = h3('[Shot 1] Mira stands by a door. From 1 to 4 seconds, Mira opens the door. From 2 to 3 seconds, Mira (S1) says <d>[English] Ready at 9 seconds.</d> At 4.5 seconds, the door clicks shut.');
+
+test('overlapping actions open as independent blocks, and an edit rewrites only the numbers that changed', () => {
+  const model = parse(overlapping), track = model.tracks[0];
+  assert.equal(track.editable, true);
+  assert.equal(track.mode, 'free');
+  assert.equal(track.switchable, false);
+  assert.match(track.note, /overlap/);
+  assert.deepEqual(track.beats.map(beat => [beat.id, beat.cueKind, beat.start, beat.end, beat.valid]), [['cue-1', 'range', 1, 4, true], ['cue-2', 'range', 2, 3, true], ['cue-3', 'point', 4.5, 4.5, true]]);
+  assert.equal(track.beats[1].text, 'Mira (S1) says <d>[English] Ready at 9 seconds.</d>');
+  assert.deepEqual(model.warnings, []);
+  assert.equal(applyTimeline(model).text, overlapping);
+  assert.deepEqual(changedTimelineTracks(model), []);
+
+  const original = clone(model), later = setTimelineBeatTimes(model, track.id, 'cue-2', 2.5, undefined);
+  assert.deepEqual(model, original, 'editing is immutable');
+  assert.equal(later.dirty, true);
+  assert.deepEqual(changedTimelineTracks(later), ['track-1']);
+  assert.equal(applyTimeline(later).text, overlapping.replace('From 2 to 3 seconds', 'From 2.500 to 3 seconds'), 'the untouched end keeps its written form');
+  const moved = setTimelineBeatTimes(later, track.id, 'cue-1', 0, 2);
+  assert.equal(applyTimeline(moved).text, overlapping.replace('From 1 to 4 seconds', 'From 0.000 to 2.000 seconds').replace('From 2 to 3 seconds', 'From 2.500 to 3 seconds'));
+  assert.equal(applyTimeline(setTimelineBeatTimes(moved, track.id, 'cue-3', 0.25)).text.match(/At [\d.]+ seconds/)[0], 'At 0.250 seconds');
+  const restored = setTimelineBeatTimes(setTimelineBeatTimes(moved, track.id, 'cue-1', 1, 4), track.id, 'cue-2', 2, 3);
+  assert.equal(restored.dirty, false, 'restoring the written times is a true no-op');
+  assert.equal(applyTimeline(restored).text, overlapping);
+  assert.deepEqual(validateOutput(applyTimeline(moved).text, { prompt: 'Mira opens a door and says Ready at 9 seconds.', duration: 5, timing: 'cued' }).errors, []);
+
+  assert.equal(applyTimeline(resizeTimelineBeat(model, track.id, 'cue-1', 1.5)).text, overlapping.replace('From 1 to 4 seconds', 'From 1 to 2.500 seconds'));
+  assert.throws(() => moveTimelineBeat(model, track.id, 'cue-1', 1), /written order/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', 3, 6), /inside its shot, from 0 to 5 seconds/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', -0.5, 2), /inside its shot/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', 3, 3), /end must come after the start/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', 4.5, undefined), /end must come after the start/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', NaN, 2), /in seconds/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', '1', 2), /in seconds/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'missing', 1, 2), /Choose an action/);
+  assert.throws(() => resizeTimelineBeat(model, track.id, 'cue-1', 4.5), /inside its shot/);
+});
+
+test('cues written outside their shot or backwards can be corrected, and are otherwise left as written', () => {
+  const source = h3('[Shot 1] A robot stands. From 1.234 to 30.000 seconds, it walks. From 4 to 2 seconds, it waves. At -1 seconds, it bows. From 0 to 1 seconds, it blinks.');
+  const model = parse(source), track = model.tracks[0];
+  assert.equal(track.mode, 'free');
+  assert.deepEqual(track.beats.map(beat => beat.valid), [false, false, false, true]);
+  assert.ok(model.warnings.some(warning => /Shot 1: 3 timed actions fall outside this shot or end before starting/.test(warning)));
+  assert.equal(applyTimeline(model).text, source);
+  // Fixing one cue leaves the other wrong ones exactly as written.
+  const first = setTimelineBeatTimes(model, track.id, 'cue-1', undefined, 4);
+  assert.equal(applyTimeline(first).text, source.replace('From 1.234 to 30.000 seconds', 'From 1.234 to 4.000 seconds'));
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-1', 2, undefined), /inside its shot/, 'an end outside the shot cannot be kept');
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-2', 3, undefined), /end must come after the start/);
+  const all = setTimelineBeatTimes(setTimelineBeatTimes(first, track.id, 'cue-2', 2, 4), track.id, 'cue-3', 4.5);
+  const result = applyTimeline(all).text;
+  assert.ok(result.includes('From 1.234 to 4.000 seconds, it walks. From 2.000 to 4.000 seconds, it waves. At 4.500 seconds, it bows. From 0 to 1 seconds, it blinks.'));
+  assert.deepEqual(validateOutput(result, { prompt: 'A robot walks, waves, bows and blinks.', duration: 5, timing: 'cued' }).errors, []);
+  const reopened = parse(result);
+  assert.ok(reopened.tracks[0].beats.every(beat => beat.valid));
+  assert.deepEqual(reopened.warnings, []);
+});
+
+test('cues inside a sentence, without an opening, or beside other time wording stay editable in place', () => {
+  const cases = [
+    ['[Shot 1] A robot stands, and from 1 to 2 seconds it waves, then at 3 seconds it bows.', /sits inside a sentence/],
+    ['[Shot 1] From 0 to 2 seconds, a robot waves. From 2 to 5 seconds, it bows.', /before any opening composition/],
+    ['[Shot 1] A robot stands. From 0 to 2 seconds, it waves for two seconds. From 2 to 5 seconds, it bows.', /other time wording/],
+    ['[Shot 1] A robot stands. From 0 to 5 seconds, it waves until 00:04.', /other time wording/],
+    ['[Shot 1] A robot stands. From 0 to 2 seconds, From 2 to 5 seconds, it bows.', /no action text of its own/],
+    ['[Shot 1] A robot stands. From 3 to 5 seconds, it bows. From 0 to 2 seconds, it waves.', /overlap or are written out of time order/],
+    ['[Shot 1] A robot stands. From 0 to 2 seconds, it waves. From 2 to 7 seconds, it bows.', /timed outside the shot/],
+    ['[Shot 1] A robot stands. From 0 to 2 seconds, it waves. From 4 to 3 seconds, it bows.', /ends before it starts/],
+  ];
+  for (const [body, why] of cases) {
+    const source = h3(body), model = parse(source), track = model.tracks[0];
+    assert.equal(track.mode, 'free', body);
+    assert.equal(track.switchable, false, body);
+    assert.match(track.note, why, body);
+    assert.equal(applyTimeline(model).text, source, body);
+    const beat = track.beats.find(item => item.cueKind === 'range');
+    const result = applyTimeline(setTimelineBeatTimes(model, track.id, beat.id, beat.start + 0.25, undefined)).text;
+    assert.equal(result.length, source.length + 4, body);
+    assert.equal(result.replace(/\d+\.\d{3}/, String(beat.start)), source, 'only that one number changed: ' + body);
+  }
+});
+
+test('ordinary counts and measurements are not mistaken for time wording', () => {
+  for (const wording of ['Mira lifts one hand and grips the handle with two fingers', 'Mira glances over one shoulder', 'Mira takes three steps through the doorway',
+    'Mira pauses between two tall plants', 'Mira tilts her head at 45 degrees', 'Mira stops by 2 metres of fence', 'Mira, in her 30s, nods', 'Mira reads from 3 pages', 'the lamp dims by 50%']) {
+    const cued = parse(h3(`[Shot 1] Mira stands. From 0 to 2 seconds, ${wording}. From 2 to 5 seconds, she bows.`)).tracks[0];
+    assert.equal(cued.mode, 'sequence', wording);
+    assert.equal(cued.switchable, true, wording);
+    const plain = parse(h3(`[Shot 1] Mira stands. ${wording[0].toUpperCase()}${wording.slice(1)}. She bows.`)).tracks[0];
+    assert.equal(plain.editable, true, wording);
+    assert.equal(plain.estimated, true, wording);
+  }
+  for (const wording of ['she waits for two seconds', 'she waits 5s', 'after 2 seconds she turns', 'she turns at 2', 'she counts from 2 to 4', 'she holds until 00:04', 'she waits 1.5 seconds', 'she waits 2–3 seconds']) {
+    assert.equal(parse(h3(`[Shot 1] Mira stands. From 0 to 2 seconds, ${wording}. From 2 to 5 seconds, she bows.`)).tracks[0].mode, 'free', wording);
+    const plain = parse(h3(`[Shot 1] Mira stands. Then ${wording}. She bows.`)).tracks[0];
+    assert.equal(plain.editable, false, wording);
+    assert.match(plain.reason, /cannot safely edit/, wording);
+  }
+});
+
+test('start and end of a block in a sequence move the edge it shares with its neighbour', () => {
+  const source = h3('[Shot 1] A robot stands. From 1 to 2 seconds, it waves. From 2 to 4 seconds, it bows.');
+  const model = parse(source), track = model.tracks[0];
+  assert.deepEqual(blocks(model).map(beat => [beat.id, beat.start, beat.end]), [['gap-1', 0, 1], ['beat-1', 1, 2], ['beat-2', 2, 4], ['gap-end', 4, 5]]);
+  const times = next => blocks(next).map(beat => [beat.start, beat.end]);
+  assert.deepEqual(times(setTimelineBeatTimes(model, track.id, 'beat-2', 2.5, undefined)), [[0, 1], [1, 2.5], [2.5, 4], [4, 5]]);
+  assert.deepEqual(times(setTimelineBeatTimes(model, track.id, 'beat-2', undefined, 4.5)), [[0, 1], [1, 2], [2, 4.5], [4.5, 5]]);
+  assert.deepEqual(times(setTimelineBeatTimes(model, track.id, 'beat-1', 0.5, 3)), [[0, 0.5], [0.5, 3], [3, 4], [4, 5]]);
+  assert.deepEqual(times(setTimelineBeatTimes(model, track.id, 'beat-1', 0, undefined)), [[0, 0], [0, 2], [2, 4], [4, 5]], 'a gap may close completely');
+  assert.equal(applyTimeline(setTimelineBeatTimes(model, track.id, 'beat-1', 0.5, 3)).text, source.replace('From 1 to 2 seconds', 'From 0.500 to 3.000 seconds').replace('From 2 to 4 seconds', 'From 3.000 to 4.000 seconds'));
+  const same = setTimelineBeatTimes(model, track.id, 'beat-1', 1, 2);
+  assert.equal(same.dirty, false);
+  assert.equal(applyTimeline(same).text, source);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'gap-1', 0.5, undefined), /first block starts where its shot starts/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'gap-end', undefined, 4.5), /last block ends where its shot ends/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'beat-2', 1.05, undefined), /too little time/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'beat-2', 3.95, undefined), /too little time/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'beat-2', undefined, 5.5), /too little time/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'beat-2', undefined, '4'), /in seconds/);
+});
+
+test('a shot that reads as a sequence can be switched to independent actions and back', () => {
+  const source = h3('[Shot 1] A robot stands. From 0 to 2 seconds, it waves. From 2 to 3 seconds, it bows. [Shot 2] At 00:03.000, the camera cuts closer. From 3 to 4 seconds, it lifts a hand. From 4 to 5 seconds, it lowers the hand.');
+  const model = parse(source);
+  assert.deepEqual(model.tracks.map(track => [track.mode, track.switchable]), [['sequence', true], ['sequence', true]]);
+  assert.equal(model.options.independent, undefined);
+  const edited = resizeTimelineBeat(resizeTimelineBeat(model, 'track-1', 'beat-1', 1), 'track-2', 'beat-1', 0.5);
+  const free = setTimelineTrackMode(edited, 'track-1', 'free');
+  assert.deepEqual(free.options.independent, ['track-1']);
+  assert.deepEqual(free.tracks.map(track => track.mode), ['free', 'sequence']);
+  assert.match(free.tracks[0].note, /overlap or leave a pause/);
+  assert.deepEqual(free.tracks[0].beats.map(beat => [beat.id, beat.start, beat.end]), [['cue-1', 0, 2], ['cue-2', 2, 3]], 'that shot starts again from the script');
+  assert.deepEqual(changedTimelineTracks(free), ['track-2'], 'changes to other shots are kept');
+  assert.equal(free.dirty, true);
+  assert.deepEqual(edited.tracks.map(track => track.mode), ['sequence', 'sequence'], 'switching is immutable');
+  // A pause and an overlap that blocks sharing time could not express.
+  const paused = setTimelineBeatTimes(setTimelineBeatTimes(free, 'track-1', 'cue-1', 0.5, 1.5), 'track-1', 'cue-2', 1, undefined);
+  const result = applyTimeline(paused).text;
+  assert.ok(result.includes('From 0.500 to 1.500 seconds, it waves. From 1.000 to 3 seconds, it bows. [Shot 2] At 00:03.000, the camera cuts closer. From 3.000 to 3.500 seconds, it lifts a hand. From 3.500 to 5.000 seconds, it lowers the hand.'), result);
+  assert.deepEqual(validateOutput(result, { prompt: 'A robot waves, bows, lifts and lowers a hand.', duration: 5, timing: 'cued' }).errors, []);
+
+  const back = setTimelineTrackMode(paused, 'track-1', 'sequence');
+  assert.equal(back.options.independent, undefined);
+  assert.deepEqual(back.tracks.map(track => track.mode), ['sequence', 'sequence']);
+  assert.deepEqual(changedTimelineTracks(back), ['track-2']);
+  assert.equal(setTimelineTrackMode(model, 'track-1', 'sequence'), model, 'choosing the current view changes nothing');
+  assert.equal(setTimelineTrackMode(setTimelineTrackMode(model, 'track-2', 'free'), 'track-2', 'sequence').dirty, false);
+  assert.throws(() => setTimelineTrackMode(model, 'track-1', 'grid'), /blocks that share time/);
+  assert.throws(() => setTimelineTrackMode(model, 'track-9', 'free'), /one way only/);
+  assert.throws(() => setTimelineTrackMode(parse(overlapping), 'track-1', 'sequence'), /one way only/);
+  assert.throws(() => setTimelineTrackMode(parse(h3('[Shot 1] A robot stands. It waves. It bows.')), 'track-1', 'free'), /one way only/);
+  // The choice is part of the settings a draft is checked against.
+  assert.equal(parse(source, { independent: ['track-2', 'track-2'] }).tracks[1].mode, 'free');
+  assert.equal(parse(overlapping, { independent: ['track-1'] }).tracks[0].switchable, false);
+  for (const independent of ['track-1', [1], ['shot-1'], ['track-1', null]]) assert.throws(() => parse(source, { independent }), /per-shot choices/);
+  const forged = clone(free); forged.options.independent = [];
+  assert.throws(() => applyTimeline(forged), /structure changed/);
+});
+
+test('malformed independent drafts cannot rewrite text, reorder, move other numbers or leave the shot', () => {
+  const model = parse(overlapping);
+  const variants = [
+    m => m.tracks[0].beats.reverse(), m => m.tracks[0].beats.pop(),
+    m => m.tracks[0].beats[0].text = 'Changed action.',
+    m => m.tracks[0].beats[0].spans[0].start += 60,
+    m => m.tracks[0].beats[0].spans[1].text = '99',
+    m => m.tracks[0].beats[0].cueKind = 'point',
+    m => m.tracks[0].beats[2].end = 5,
+    m => m.tracks[0].beats[0].valid = false,
+    m => m.tracks[0].mode = 'sequence', m => m.tracks[0].note = 'Changed.', m => m.tracks[0].switchable = true,
+    m => { m.tracks[0].beats[0].start = -1; m.tracks[0].beats[0].duration = 5; },
+    m => { m.tracks[0].beats[0].end = 9; m.tracks[0].beats[0].duration = 8; },
+    m => { m.tracks[0].beats[0].end = 1; m.tracks[0].beats[0].duration = 0; },
+    m => m.tracks[0].beats[0].end = 3,
+    m => { m.tracks[0].beats[0].start = NaN; m.tracks[0].beats[0].duration = NaN; },
+  ];
+  for (const [index, change] of variants.entries()) { const value = clone(model); change(value); assert.throws(() => applyTimeline(value), undefined, `variant ${index}`); }
+});
+
+test('independent actions in a later storyboard chunk stay inside its sampled window', () => {
+  const options = { outputFormat: 'storyboard', storyboard: { secondsPerChunk: 10, chunkCount: 2 } };
+  const source = '[shared]\nPersistent robot identity.\n\n' + chunk(1, '[Shot 1] <Subject 1> stands in a room.\nFrom 1.000 to 6.000 seconds, <Subject 1> opens the door.\nFrom 3.000 to 4.000 seconds, <Subject 1> waves.')
+    + '\n\n' + chunk(2, '[Shot 1] <Subject 1> remains by the door.\nFrom 0.917 to 5.000 seconds, <Subject 1> steps through.\nFrom 2.000 to 3.000 seconds, <Subject 1> nods.\nFrom 6.000 to 10.125 seconds, <Subject 1> looks back.');
+  const input = normalizeJob({ ...options, prompt: 'A robot opens a door and waves, then steps through, nods and looks back.', assets: [{ id: 'r', type: 'picture', description: 'Robot identity.' }] });
+  assert.deepEqual(validateStoryboard(source, input).errors, []);
+  const model = parseTimeline(source, options), track = model.tracks[1];
+  assert.deepEqual(model.tracks.map(row => row.mode), ['free', 'free']);
+  assert.equal(track.start, 22 / 24); assert.equal(track.end, 10.125);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-2', 0.5, 3), /inside its shot, from 0\.917 to 10\.125 seconds/);
+  assert.throws(() => setTimelineBeatTimes(model, track.id, 'cue-3', undefined, 10.2), /inside its shot/);
+  const edited = setTimelineBeatTimes(setTimelineBeatTimes(model, track.id, 'cue-2', 0.917, 1.917), track.id, 'cue-3', 5.5, undefined);
+  const result = applyTimeline(edited).text;
+  assert.deepEqual(applyTimeline(edited).changedTrackIds, ['track-2']);
+  assert.equal(result, source.replace('From 2.000 to 3.000 seconds', 'From 0.917 to 1.917 seconds').replace('From 6.000 to 10.125 seconds', 'From 5.500 to 10.125 seconds'));
+  assert.deepEqual(validateStoryboard(result, input).errors, []);
 });

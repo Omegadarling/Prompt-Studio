@@ -199,9 +199,13 @@ audio.asset-preview{width:100%;height:36px;background:transparent}
 .timeline-preview-text{font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
 .timeline-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:5px;background:#171c17;padding:10px 8px;scrollbar-color:#59674f #171c17}
 .timeline-canvas{min-width:550px}
-.timeline-ruler{display:flex;justify-content:space-between;border-bottom:1px solid #48513f;padding-bottom:7px;margin-bottom:8px;color:var(--muted);font:9px Consolas,monospace;font-variant-numeric:tabular-nums}
-.timeline-ruler span{position:relative}
-.timeline-ruler span:after{content:'';position:absolute;bottom:-8px;left:0;height:4px;border-left:1px solid #65735a}
+.timeline-ruler{position:relative;height:21px;border-bottom:1px solid #48513f;margin-bottom:8px;color:var(--muted);font:9px Consolas,monospace;font-variant-numeric:tabular-nums}
+.timeline-ruler span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
+.timeline-ruler span[data-edge=start]{transform:none}
+.timeline-ruler span[data-edge=end]{transform:translateX(-100%)}
+.timeline-ruler span:after{content:'';position:absolute;top:16px;left:50%;height:5px;border-left:1px solid #65735a}
+.timeline-ruler span[data-edge=start]:after{left:0}
+.timeline-ruler span[data-edge=end]:after{left:auto;right:0}
 .timeline-lane{display:flex;min-height:85px;align-items:stretch}
 .timeline-block{position:relative;flex-grow:0;flex-shrink:0;min-width:0;border:1px solid #71855e;background:#35442e;border-radius:5px;overflow:hidden}
 .timeline-block+.timeline-block{border-left-color:#172010}
@@ -215,6 +219,26 @@ audio.asset-preview{width:100%;height:36px;background:transparent}
 .timeline-edge:after{content:'';position:absolute;top:35%;bottom:35%;left:3px;width:2px;border-radius:1px;background:#c4cbad}
 .timeline-edge-left{left:0}.timeline-edge-right{right:0}
 .timeline-edge:hover,.timeline-edge:focus-visible{background:#e6bd7860}
+.timeline-track-info{color:var(--muted)}
+.timeline-track-edited{color:var(--accent);font-weight:400}
+.timeline-mode-button{display:block;font-size:10px;min-height:28px;padding:5px 10px;margin:0 0 9px}
+.timeline-rows{display:grid;gap:5px}
+.timeline-row{min-width:0;border:1px solid #48513f;border-radius:5px;background:#222920}
+.timeline-row[data-selected=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:#2f3827}
+.timeline-row[data-invalid=true]{border-style:dashed;border-color:var(--red)}
+.timeline-row .timeline-block-select{flex-direction:row;align-items:baseline;gap:10px;height:auto;min-height:0;padding:7px 10px 5px;cursor:pointer}
+.timeline-row .timeline-block-text{display:block;flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis}
+.timeline-row[data-invalid=true] .timeline-block-time{color:var(--red)}
+.timeline-row-lane{position:relative;height:26px;margin-bottom:7px;border-block:1px solid #2c332a;background-color:#171c17;background-image:linear-gradient(90deg,#ffffff1c 1px,transparent 1px);background-size:25% 100%}
+.timeline-bar{position:absolute;top:2px;bottom:2px;border:1px solid #8aa173;border-radius:4px;background:#55703f}
+.timeline-bar[data-point=true]{width:12px;border-radius:6px;background:#8aa173}
+.timeline-row[data-selected=true] .timeline-bar{border-color:var(--accent);background:#8a8a43}
+.timeline-row[data-invalid=true] .timeline-bar{border-style:dashed;border-color:var(--red);background:#6b3a34}
+.timeline-bar-move{position:absolute;inset:0;width:100%;padding:0;border:0;border-radius:3px;background:transparent;cursor:grab;touch-action:none}
+.timeline-bar-move:active{cursor:grabbing}
+.timeline-bar-move:focus-visible{outline-offset:1px;background:#ffffff30}
+.timeline-bar .timeline-edge{width:8px}
+.timeline-problem{font-size:11px;line-height:1.6;margin:0 0 12px;color:var(--red)}
 .timeline-inspector{padding:13px;border:1px solid #526047;border-radius:6px;background:#222a20}
 .timeline-selected-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.7;margin:10px 0 14px}
 .timeline-edit-controls{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}

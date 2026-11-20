@@ -222,7 +222,7 @@ function markProjectChanged() {
 // Capture drafts directly: getInput() deliberately excludes inactive settings/cards.
 function snapshotProject() {
   return {
-    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.28.0',
+    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.29.0',
     name: els['project-name'].value.trim() || 'Untitled project',
     fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
     previousH3Mode,
