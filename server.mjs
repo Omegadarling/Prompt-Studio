@@ -20,7 +20,7 @@ import { prepareRepair, repairPrepared } from './repair.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 const CLOUD_REWRITE_TIMEOUT_MS = 5 * 60 * 1000;
-export const VERSION = '1.26.0';
+export const VERSION = '1.28.0';
 export const APP_ID = 'minimax-h3-prompt-studio';
 const SOURCES = [
   { label: 'Base & keyframe guide', url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md' },
@@ -286,8 +286,13 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
           return send(409, { code: 'connection_changed', error: 'The AI connection changed on the app server. Review the refreshed connection before submitting again. No model request was sent.' });
         }
         busy = true;
-        const streaming = pathname === '/api/rewrite' && (request.headers.accept || '').split(',')
+        const streaming = ['/api/rewrite', '/api/repair'].includes(pathname) && (request.headers.accept || '').split(',')
           .some(type => type.trim().split(';')[0].toLowerCase() === 'application/x-ndjson');
+        // A repair asks the model for one part at a time. Once the browser is
+        // gone, the request in flight still finishes under the busy lock, but
+        // no further part is requested for a reader that no longer exists.
+        let disconnected = false;
+        response.on('close', () => { disconnected = !response.writableFinished; });
         const emit = event => {
           // Closing a browser tab stops delivery, not the provider request or
           // the busy lock. A reconnect must never start duplicate inference.
@@ -299,8 +304,11 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
             response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
             response.flushHeaders();
           }
-          const result = await (repairRequest ? repairPrepared(repairRequest, provider) : rewrite(input, provider,
-            streaming ? { onProgress: event => emit({ type: 'progress', ...event }) } : {}));
+          const progress = streaming ? { onProgress: event => emit({ type: 'progress', ...event }) } : {};
+          // repairTrace is a diagnostic opt-in: it echoes the model's replies and
+          // the verdict on each back to this caller only. The page never sends it.
+          const result = await (repairRequest ? repairPrepared(repairRequest, provider, { ...progress, isCancelled: () => disconnected, trace: raw.repairTrace === true })
+            : rewrite(input, provider, progress));
           if (!streaming) return send(200, result);
           emit({ type: 'result', result });
         }

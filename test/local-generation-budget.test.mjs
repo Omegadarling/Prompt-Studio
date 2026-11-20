@@ -23,6 +23,8 @@ test('expansion, explicit repair and bounded field patches retain smaller budget
     { replyKind: 'patch', outputFormat: 'storyboard' }]) {
     assert.deepEqual(localGenerationBudget(context), { outputTokens: 12288, contextTokens: 32768 });
   }
+  // A repair that must return a whole long script is a full script again.
+  assert.deepEqual(localGenerationBudget({ task: 'repair', replyKind: 'script' }), { outputTokens: 32768, contextTokens: 65536 });
 });
 
 for (const kind of ['ollama', 'lmstudio']) {

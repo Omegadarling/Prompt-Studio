@@ -343,7 +343,8 @@ function checkReferences(fields, input, errors, warnings, reviewNotes) {
   const prefix = summary.match(/^\[([^\]]+)\]/);
   const taskTypes = prefix?.[1].split(' + ') ?? [];
   if (!prefix || taskTypes.some((type) => !TASK_TYPES.has(type)) || new Set(taskTypes).size !== taskTypes.length) {
-    errors.push('summary must begin with a bracketed, non-repeating combination of official task types.');
+    // Spell the rule out: the user reads this, and so does the model asked to fix it.
+    errors.push('summary must begin with a task label in square brackets, for example [reference generation]. Use only the official task types, each once, joined with " + ": keyframe completion, reference generation, video editing, video continuation, audio reuse, audio reference.');
   }
   if (taskTypes.includes('video editing') && !/^\[[^\]]+\]\s*The target video is an edited version of <Video [1-9]\d*>\./.test(summary)) {
     errors.push('For video editing, begin the summary with “The target video is an edited version of <Video N>.” after the task prefix.');

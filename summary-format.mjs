@@ -3,6 +3,8 @@ import { numberAssets } from './assets.mjs';
 const FIELDS = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
 const TYPES = new Set(['keyframe completion', 'reference generation', 'video editing', 'video continuation', 'audio reuse', 'audio reference']);
 const ALIASES = new Map([['reference to video', 'reference generation'], ['image reference', 'reference generation']]);
+// Words that mark a bracket as an attempted task label rather than part of the sentence.
+const LABEL_ATTEMPT = /(?<![a-z])(?:ref|reference|referenced|generation|keyframe|completion|editing|continuation|reuse|storyboard|chunk|task|summary|image|picture|video|audio|i2v|t2v|r2v)(?![a-z])/i;
 const MEDIA_TYPES = {
   picture: new Set(['reference generation', 'keyframe completion']),
   audio: new Set(['reference generation', 'audio reuse', 'audio reference']),
@@ -73,6 +75,10 @@ function normalizeValue(value, body, input) {
   if (content.startsWith('[')) {
     const existing = content.match(/^\[([^\]]+)\]/)?.[1].split(' + ');
     if (existing?.every(type => TYPES.has(type)) && new Set(existing).size === existing.length) return value;
+    // A storyboard's task type is fixed by its workflow (global Picture
+    // references), so an unrecognized label there is a slip to correct rather
+    // than a choice to preserve. Elsewhere the label stays for review.
+    const storyboard = input.outputFormat === 'storyboard';
     let end = 0;
     const types = [];
     // Adjacent known task brackets are a presentation variant, not prose.
@@ -80,11 +86,21 @@ function normalizeValue(value, body, input) {
       const match = content.slice(end).match(/^(\s*)\[([^\]\r\n]+)\]/);
       if (!match) break;
       const parsed = taskTypes(match[2]);
-      if (!parsed) return value; // Leave unknown task labels visible to validation.
+      if (!parsed) {
+        if (!storyboard) return value; // Leave unknown task labels visible to validation.
+        if (types.length) break; // A later bracket such as [Shot 1] is prose.
+        const inferred = inferTypes(body, content, input);
+        if (!inferred) return value;
+        // "[storyboard]" or "[reference]" was meant as the label and is replaced;
+        // "[Shot 1] ..." or "[Mira] ..." is the sentence itself and is kept.
+        const attempt = match[2].length <= 60 && LABEL_ATTEMPT.test(match[2]) && !/^\s*shot\s*\d+\s*$/i.test(match[2]);
+        const rest = attempt ? content.slice(match[0].length).replace(/^[ \t]*[:—–-]?[ \t]*/, '') : content;
+        return leading + `[${inferred.join(' + ')}] ` + rest;
+      }
       types.push(...parsed);
       end += match[0].length;
     }
-    if (!types.length || /^\s*\[/.test(content.slice(end))) return value;
+    if (!types.length || !storyboard && /^\s*\[/.test(content.slice(end))) return value;
     const prefix = `[${[...new Set(types)].join(' + ')}]`;
     return leading + prefix + content.slice(end);
   }

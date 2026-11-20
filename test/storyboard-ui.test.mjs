@@ -1643,6 +1643,68 @@ test('subject/reference recovery appears in live progress and only signals compl
   assert.equal(ui.pendingTimers(), 0);
 });
 
+test('a part-by-part AI fix streams its progress, applies what was fixed and names the parts left alone', async () => {
+  const ui = await createUI(); ui.set('completion-sound', 'chime');
+  ui.set('output-format', 'storyboard'); ui.set('prompt', 'A red robot waves.', 'input'); addPicture(ui);
+  const generating = ui.generate();
+  const before = { errors: ['Chunk 1: Missing shot label.', 'Chunk 2: Missing shot label.', 'Chunk 3: Missing shot label.'], warnings: [] };
+  ui.finish(0, storyboardResult({ validation: before, storyboardReport: 'Original timing report.' })); await generating;
+  const pending = ui.click('repair-button');
+  assert.equal(ui.timeouts.at(-1), 1810000, 'The browser waits for the whole shared local budget');
+  assert.match(ui.get('repair-status').textContent, /one part at a time.*up to 30 minutes/);
+  const request = ui.requests[1];
+  assert.equal(request.path, '/api/repair');
+  assert.match(request.options.headers.Accept, /application\/x-ndjson/);
+  const stream = ui.stream(1);
+  stream.event(progressEvent('repair_chunk1', 'Fixing chunk 1 (part 1 of 3)', '0 parts fixed so far. Each part is kept as soon as it passes the checks.'));
+  await settleStream();
+  assert.equal(ui.get('repair-status').textContent, 'Fixing chunk 1 (part 1 of 3). 0 parts fixed so far. Each part is kept as soon as it passes the checks.');
+  assert.equal(ui.get('output').value, storyboardInputs.script, 'Nothing is shown until the server has checked the assembled script');
+  stream.event(progressEvent('repair_chunk2', 'Fixing chunk 2 (part 2 of 3)', '1 part fixed so far.'));
+  await settleStream();
+  assert.match(ui.get('repair-status').textContent, /^Fixing chunk 2/);
+  const repaired = { shared_continuity: storyboardInputs.shared_continuity, script: '[chunk 1]\nThe robot waves, repaired.' };
+  const notes = ['Chunk 2 was left as it was: Ollama reached its reply limit before finishing the prompt.', "Chunk 3 was left as it was: the model's reply was incomplete or not in the required format."];
+  stream.event({ type: 'result', result: repairResult({ text: 'combined', storyboardInputs: repaired, previousValidation: before,
+    validation: { errors: before.errors.slice(1), warnings: [] }, repair: { accepted: true, changed: true, reason: 'accepted', partial: true, notes } }) });
+  await pending;
+  assert.equal(ui.get('output').value, repaired.script);
+  assert.equal(ui.get('validation-repair-summary').textContent, 'AI fixes applied where they improved the script. 1 format issue fixed. 2 format issues remain. Issue list updated.');
+  assert.equal(ui.get('repair-status').textContent, `${ui.get('validation-repair-summary').textContent} ${notes.join(' ')} Review the remaining issues and notes. You can undo this fix.`);
+  assert.equal(ui.get('repair-undo').hidden, false);
+  assert.equal(ui.sounds.calls, 2, 'One cue for generation and one for the applied fix');
+  assert.equal(ui.requests.length, 2);
+});
+
+test('a streamed AI fix that keeps nothing explains each part, and a streamed failure keeps the draft', async () => {
+  for (const kind of ['kept nothing', 'failed']) {
+    const ui = await createUI('openai');
+    ui.set('output-format', 'storyboard'); ui.set('prompt', 'A red robot waves.', 'input'); addPicture(ui);
+    const generating = ui.generate();
+    ui.finish(0, storyboardResult({ validation: repairIssues, storyboardReport: 'Original timing report.' })); await generating;
+    ui.get('repair-guidance').value = 'Keep the wave.';
+    const pending = ui.click('repair-button');
+    assert.equal(ui.timeouts.at(-1), 610000, 'A hosted fix waits for its ten-minute overall window');
+    assert.match(ui.get('repair-status').textContent, /up to ten minutes/);
+    const stream = ui.stream(1);
+    stream.event(progressEvent('repair_script', 'Fixing the script', 'The model is revising the whole script in one request.'));
+    await settleStream();
+    if (kind === 'failed') stream.event({ type: 'error', error: 'OpenAI did not return a complete rewrite.' });
+    else stream.event({ type: 'result', result: repairResult({ ...storyboardResult(), validation: repairIssues,
+      repair: { accepted: false, changed: false, reason: 'regression', notes: ["Chunk 1 was left as it was: the model's changes did not pass the format checks.", 42, ''] } }) });
+    await pending;
+    assert.equal(ui.get('output').value, storyboardInputs.script, kind);
+    assert.equal(ui.get('repair-guidance').value, 'Keep the wave.', kind);
+    assert.equal(ui.get('repair-undo').hidden, true, kind);
+    assert.equal(ui.get('repair-button').disabled, false, kind);
+    assert.equal(ui.get('repair-status').textContent, kind === 'failed'
+      ? 'The fix could not be applied. Your draft and guidance have been kept.'
+      : "AI could not apply a useful fix. Your draft is unchanged; add guidance or edit the remaining issues yourself. Chunk 1 was left as it was: the model's changes did not pass the format checks.", kind);
+    if (kind === 'failed') assert.equal(ui.get('error-message').textContent, 'OpenAI did not return a complete rewrite.');
+    assert.equal(ui.requests.length, 2);
+  }
+});
+
 test('cloud storyboards keep the browser open for the bounded metadata correction after initial generation', async () => {
   const ui = await createUI('openai', { virtualClock: true });
   ui.set('output-format', 'storyboard');

@@ -222,7 +222,7 @@ function markProjectChanged() {
 // Capture drafts directly: getInput() deliberately excludes inactive settings/cards.
 function snapshotProject() {
   return {
-    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.26.0',
+    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.28.0',
     name: els['project-name'].value.trim() || 'Untitled project',
     fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
     previousH3Mode,
@@ -2114,18 +2114,23 @@ async function repairIssues() {
   generating = true;
   clearRepairSummary();
   void completionSounds.unlock();
-  els['repair-status'].textContent = editingOnly
+  const usesLocalProvider = ['ollama', 'lmstudio'].includes(savedConnection?.kind);
+  els['repair-status'].textContent = `${editingOnly
     ? 'AI is applying your requested adjustment. Your existing draft is kept until the edit is ready.'
-    : 'AI is checking the current result and fixing issues. Your existing draft is kept until the fix is ready.';
+    : 'AI is checking the current result and fixing issues. Your existing draft is kept until the fix is ready.'}${submitted.outputFormat === 'storyboard'
+    ? ` A long storyboard is fixed one part at a time and can take up to ${usesLocalProvider ? '30' : 'ten'} minutes.` : ''}`;
   updateActions();
   let refreshConnection = false;
   try {
+    // The server reports each part as it starts. Its time limit covers every
+    // model request of this fix, so allow the same window before giving up.
     const result = await requestJson('/api/repair', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
       body: JSON.stringify({ ...submitted, connectionFingerprint, repairGuidance, ...(submitted.outputFormat === 'storyboard'
         ? { storyboardInputs: { shared_continuity: previous.shared, script: previous.text } }
         : { text: previous.text }) }),
-    }, ['ollama', 'lmstudio'].includes(savedConnection?.kind) ? 310000 : 130000);
+    }, usesLocalProvider ? LOCAL_GENERATION_TIMEOUT_MS + 10000 : 610000,
+    event => { if (!stale()) els['repair-status'].textContent = `${event.label}. ${event.detail}`; });
     if (stale()) {
       els['repair-status'].textContent = 'Your draft changed while AI was working. The returned fix was not applied. Check the current result again.';
       return;
@@ -2135,12 +2140,14 @@ async function repairIssues() {
       throw new Error('AI returned an incomplete fix. Your previous result is unchanged.');
     }
     const previousValidation = Array.isArray(result.previousValidation?.errors) ? result.previousValidation : previous.validation;
+    // Parts the model could not fix are left as they were; say which and why.
+    const leftAlone = (Array.isArray(repair.notes) ? repair.notes : []).filter(note => typeof note === 'string' && note.trim()).slice(0, 12).map(note => ` ${note.trim()}`).join('');
     if (!repair.accepted || !repair.changed) {
       displayValidation(result.validation, { outcome: repair.reason, previousValidation });
       updateStoryboardPresentation();
-      els['repair-status'].textContent = repair.reason === 'unchanged'
+      els['repair-status'].textContent = `${repair.reason === 'unchanged'
         ? 'AI returned the same result. Your draft is unchanged; add guidance or edit it yourself.'
-        : 'AI could not apply a useful fix. Your draft is unchanged; add guidance or edit the remaining issues yourself.';
+        : 'AI could not apply a useful fix. Your draft is unchanged; add guidance or edit the remaining issues yourself.'}${leftAlone}`;
       announce(els['validation-repair-summary'].textContent);
       return;
     }
@@ -2177,7 +2184,7 @@ async function repairIssues() {
     updateStoryboardPresentation();
     updateCounts();
     const remaining = result.validation.errors.length;
-    els['repair-status'].textContent = `${els['validation-repair-summary'].textContent} Review ${remaining ? 'the remaining issues and' : 'the creative intent and any'} notes. You can undo this fix.`;
+    els['repair-status'].textContent = `${els['validation-repair-summary'].textContent}${leftAlone} Review ${remaining ? 'the remaining issues and' : 'the creative intent and any'} notes. You can undo this fix.`;
     announce(els['repair-status'].textContent);
     completionSounds.play();
   } catch (error) {

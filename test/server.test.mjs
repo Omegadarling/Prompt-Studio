@@ -338,6 +338,78 @@ test('repair HTTP returns recomputed issues, accepted output and separate storyb
   assert.match(response.data.storyboardReport, /shared_continuity/);
 });
 
+// Long enough that the repair asks for one chunk at a time.
+const longChunk = (index, shot = true) => storyboardInputs.script.replace('[chunk 1]', `[chunk ${index}]`)
+  .replace('[Shot 1] ', shot ? '[Shot 1] ' : '').replace('opens the door.\n', `opens the door.${' The amber light catches the brass edge as dust drifts through the workshop.'.repeat(16)}\n`);
+const longStoryboard = shots => ({ ...storyboardInput, storyboard: { secondsPerChunk: 10, chunkCount: shots.length },
+  storyboardInputs: { ...storyboardInputs, script: shots.map((shot, index) => longChunk(index + 1, shot)).join('\n\n') } });
+const chunkFields = longChunk(1).replace('[chunk 1]\n', '');
+
+test('repair streams per-part progress as NDJSON and keeps a plain JSON reply for other callers', async (t) => {
+  const provider = fakeProvider({ async complete(messages) {
+    this.calls.complete.push(JSON.parse(messages.at(-1).content).task);
+    if (this.calls.complete.length === 2) throw new Error('Synthetic model stopped early. Nothing else is known.');
+    return { text: chunkFields, provider: 'Ollama', usage: { total_tokens: 10 } };
+  } });
+  const { request } = await start(t, provider);
+  const body = longStoryboard([false, false, false]);
+  const response = await request('/api/repair', { method: 'POST', headers: { Accept: 'application/x-ndjson' }, body });
+  assert.equal(response.status, 200);
+  assert.match(response.headers['content-type'], /application\/x-ndjson/);
+  const events = response.data.trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(events.slice(0, -1).map(event => [event.type, event.label]), [
+    ['progress', 'Fixing chunk 1 (part 1 of 3)'], ['progress', 'Fixing chunk 2 (part 2 of 3)'], ['progress', 'Fixing chunk 3 (part 3 of 3)']]);
+  const { result } = events.at(-1);
+  assert.equal(events.at(-1).type, 'result');
+  assert.deepEqual(result.repair, { accepted: true, changed: true, reason: 'accepted', partial: true,
+    notes: ['Chunk 2 was left as it was: Synthetic model stopped early.'] });
+  assert.equal(result.storyboardInputs.script, [longChunk(1), longChunk(2, false), longChunk(3)].join('\n\n'));
+  assert.ok(result.validation.errors.length && result.validation.errors.every(error => error.startsWith('Chunk 2: ')));
+  assert.equal(provider.calls.complete.length, 3);
+  assert.ok(provider.calls.complete.every((task, index) => task.includes(`ONLY [chunk ${index + 1}]`)));
+
+  const plain = await request('/api/repair', { method: 'POST', body: longStoryboard([true, false]) });
+  assert.equal(plain.status, 200);
+  assert.match(plain.headers['content-type'], /application\/json/);
+  assert.deepEqual(plain.data.repair, { accepted: true, changed: true, reason: 'accepted' });
+  // The diagnostic trace is returned only to a caller that asks for it.
+  const traced = await request('/api/repair', { method: 'POST', body: { ...longStoryboard([true, false]), repairTrace: true } });
+  assert.deepEqual(traced.data.repair.trace.map(entry => [entry.part, entry.attempt, entry.outcome]), [['Chunk 2', 1, undefined], ['Chunk 2', 1, 'applied']]);
+  assert.equal(traced.data.repair.trace[0].reply, chunkFields);
+
+  const failing = fakeProvider({ async complete() { throw new Error('Synthetic provider is offline.'); } });
+  const second = await start(t, failing);
+  const failed = await second.request('/api/repair', { method: 'POST', headers: { Accept: 'application/x-ndjson' }, body });
+  assert.equal(failed.status, 200, 'A streamed failure arrives as its final event');
+  assert.deepEqual(failed.data.trim().split('\n').map(line => JSON.parse(line)).at(-1), { type: 'error', error: 'Synthetic provider is offline.' });
+  assert.equal((await second.request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 502, 'The busy lock is released');
+});
+
+test('a repair whose browser disconnected finishes its current request but starts no further part', async (t) => {
+  let release, began, calls = 0;
+  const started = new Promise(resolve => { began = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const provider = fakeProvider({ async complete() { calls++; began(); await pending; return { text: chunkFields }; } });
+  const { request, port, host } = await start(t, provider);
+  const abandoned = httpRequest({ host: '127.0.0.1', port, path: '/api/repair', method: 'POST', agent: false,
+    headers: { Host: host, Origin: `http://${host}`, 'Content-Type': 'application/json', Accept: 'application/x-ndjson' } });
+  abandoned.on('error', () => {});
+  abandoned.end(JSON.stringify(longStoryboard([false, false, false])));
+  await started;
+  abandoned.destroy();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 409, 'The request in flight still holds the lock');
+  release();
+  let status = 409;
+  for (let attempt = 0; attempt < 50 && status === 409; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    status = (await request('/api/validate', { method: 'POST', body: { ...input, text: formatted } })).status === 200
+      && (await request('/api/settings', { method: 'POST', body: {} })).status;
+  }
+  assert.notEqual(status, 409, 'The lock is released once the in-flight request ends');
+  assert.equal(calls, 1, 'No model request is made for a reader that is gone');
+});
+
 test('a running repair shares the lock with repairs, rewrites, assets and connection changes', async (t) => {
   let release, began, settingCalls = 0, assetCalls = 0, completeCalls = 0;
   const started = new Promise(resolve => { began = resolve; });
@@ -377,21 +449,26 @@ test('connection changes in progress block repair before completion work', async
   assert.equal((await save).status, 200);
 });
 
-test('failed and malformed repair replies return 502 without retry and release the busy lock', async (t) => {
-  let calls = 0;
-  const replies = [null, { text: '' }, { text: 'Not a complete H3 prompt.' }, { text: formatted, finish_reason: 'length' }];
+test('failed and malformed repair replies return 502, a failed reply is never re-sent, and the busy lock is released', async (t) => {
+  // One scripted reply per HTTP request. Only the complete-but-unusable reply
+  // earns a second model request, which spells out the required format.
+  const replies = [new Error('Reply limit reached.'), null, { text: '' }, { text: 'Not a complete H3 prompt.' }, { text: formatted, finish_reason: 'length' }];
+  const expectedCalls = [1, 1, 1, 2, 1];
+  let current = 0, calls = 0;
   const provider = fakeProvider({ async complete() {
-    const index = calls++;
-    if (index === 0) throw Object.assign(new Error('Reply limit reached.'), { code: 'OLLAMA_OUTPUT_LIMIT' });
-    return index <= replies.length ? replies[index - 1] : { text: formatted };
+    calls++;
+    const reply = current < replies.length ? replies[current] : { text: formatted };
+    if (reply instanceof Error) throw Object.assign(reply, { code: 'OLLAMA_OUTPUT_LIMIT' });
+    return reply;
   } });
   const { request } = await start(t, provider);
-  for (let index = 0; index <= replies.length; index++) {
+  for (current = 0; current < replies.length; current++) {
+    calls = 0;
     const response = await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } });
     assert.equal(response.status, 502);
     assert.equal(response.data.text, undefined, 'No partial output is offered to replace the current draft');
     assert.equal(typeof response.data.error, 'string');
-    assert.equal(calls, index + 1);
+    assert.equal(calls, expectedCalls[current], `reply ${current}`);
   }
   assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 200);
 });

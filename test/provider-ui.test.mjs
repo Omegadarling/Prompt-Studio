@@ -276,7 +276,7 @@ test('LM Studio generation and repair get local time budgets and leave media on 
   ui.finish(0, { text: 'A draft with a format issue.', validation: { errors: ['A required section is missing.'], warnings: [] } }); await generating;
   assert.equal(ui.get('repair-button').disabled, false);
   const repairing = ui.click('repair-button');
-  assert.equal(ui.timeouts.at(-1), 310000);
+  assert.equal(ui.timeouts.at(-1), 1810000, 'A part-by-part local fix shares the generation-length budget');
   assert.equal(ui.requests[1].path, '/api/repair');
   ui.finish(1, { error: 'Synthetic repair failure.' }, false); await repairing;
   assert.equal(ui.get('output').value, 'A draft with a format issue.');

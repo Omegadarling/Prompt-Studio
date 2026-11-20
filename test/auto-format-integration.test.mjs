@@ -138,13 +138,16 @@ test('existing drafts with only these format errors repair locally with the orig
   assertFormatted(result);
 });
 
-test('custom repair guidance still reaches the selected model once, then formatting runs on its reply', async () => {
+test('custom repair guidance still reaches the selected model once, and formatting is kept when its reply changes nothing', async () => {
   const provider = providerReturning(draft);
   const guidance = 'Preserve the door color and supplied words.';
   const result = await repair({ ...input, storyboardInputs: parts, repairGuidance: guidance }, provider);
   assert.equal(provider.calls.length, 1);
   assert.equal(JSON.parse(provider.calls[0].messages.at(-1).content).repairGuidance, guidance);
-  assert.notEqual(result.repair.automatic, true);
+  assert.doesNotMatch(provider.calls[0].messages[2].content, /^summary: <Subject 1>/m, 'The model sees the mechanically formatted draft');
+  // The model returned the unformatted draft: only the local formatting applied.
+  assert.equal(result.repair.automatic, true);
+  assert.deepEqual(result.repair.notes, ['The model made no change for your guidance.']);
   assertFormatted(result);
 });
 

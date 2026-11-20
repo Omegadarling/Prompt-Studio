@@ -7,7 +7,7 @@ const input = { mode: 'reference', prompt: 'A small red robot opens a green door
   assets: [{ id: 'robot', type: 'picture', description: 'Small red robot identity.' }] };
 const prose = '<Subject 1> opens a green door.';
 const output = summary => `subject_definitions: <Subject 1> is the small red robot from <Picture 1>.\n\nsummary: ${summary}\n\nretention_analysis: <Subject 1> (appears in [Shot 1]): fully_preserved - robot identity is retained.\n\ndetailed_description: The visual style follows the reference. [Shot 1] <Subject 1> opens the green door.\n\noverall_soundscape: The hinge creaks.\n\nnon_diegetic_music: N/A`;
-const prefixError = 'summary must begin with a bracketed, non-repeating combination of official task types.';
+const prefixError = 'summary must begin with a task label in square brackets, for example [reference generation]. Use only the official task types, each once, joined with " + ": keyframe completion, reference generation, video editing, video continuation, audio reuse, audio reference.';
 
 test('missing picture-reference summary prefix is inserted without rewriting prose', () => {
   const original = output(prose);
@@ -117,4 +117,27 @@ test('wrong modes and malformed or ambiguous sections remain unchanged', () => {
   assert.equal(normalizeSummaryPrefixes(story, { ...input, outputFormat: 'storyboard', storyboard: { chunkCount: 1 } }), story);
   const unexpectedHeading = story.replace('[chunk 2]', '[chunk 1]') + '\n[at 10 seconds]\nA misplaced event.';
   assert.equal(normalizeSummaryPrefixes(unexpectedHeading, { ...input, outputFormat: 'storyboard', storyboard: { chunkCount: 1 } }), unexpectedHeading);
+});
+
+test('a storyboard corrects an unrecognized label, because its task type is fixed by the workflow', () => {
+  const job = { ...input, outputFormat: 'storyboard', storyboard: { chunkCount: 1 } };
+  const story = summary => '[shared]\nKeep the robot consistent.\n\n[chunk 1]\n' + output(summary);
+  const fixed = story(`[reference generation] ${prose}`);
+  // Attempts at a task label are replaced.
+  for (const label of ['[storyboard]', '[Reference]', '[reference generation + mysterious task]', '[image-to-video generation]', '[Chunk 1 summary]:', '[storyboard continuation] -', '[ref_gen]']) {
+    assert.equal(normalizeSummaryPrefixes(story(`${label} ${prose}`), job), fixed, label);
+  }
+  // A bracket that is part of the sentence stays, behind the label.
+  for (const opening of ['[Shot 1]', '[Mira]', `[${'A very long bracketed aside that is clearly a sentence and not a label at all, really'}]`]) {
+    assert.equal(normalizeSummaryPrefixes(story(`${opening} ${prose}`), job), story(`[reference generation] ${opening} ${prose}`), opening);
+  }
+  assert.equal(normalizeSummaryPrefixes(story(`[Reference Generation] [Shot 1] ${prose}`), job), story(`[reference generation] [Shot 1] ${prose}`));
+  assert.equal(normalizeSummaryPrefixes(fixed, job), fixed, 'A correct label is left byte for byte');
+  assert.equal(normalizeSummaryPrefixes(story(`[video continuation] ${prose}`), job), story(`[video continuation] ${prose}`), 'A valid official label is the author\'s choice');
+  // Still not guessed: an unclosed bracket, or assets that declare a conflicting role.
+  assert.equal(normalizeSummaryPrefixes(story(`[storyboard ${prose}`), job), story(`[storyboard ${prose}`));
+  const declared = { ...job, assets: [{ ...input.assets[0], description: 'Keyframe completion: first frame from this image.' }] };
+  assert.equal(normalizeSummaryPrefixes(story(`[storyboard] ${prose}`), declared), story(`[storyboard] ${prose}`));
+  // An ordinary full-reference prompt keeps an unknown label for review.
+  assert.equal(normalizeSummaryPrefixes(output(`[storyboard] ${prose}`), input), output(`[storyboard] ${prose}`));
 });
