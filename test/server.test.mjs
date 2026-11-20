@@ -8,9 +8,21 @@ import { tmpdir } from 'node:os';
 import { makeServer, APP_ID, VERSION, isPrivateClient } from '../server.mjs';
 import { createProvider } from '../provider.mjs';
 import { createProviderManager } from '../settings.mjs';
+import { robotPlan } from './fixtures/storyboard-plan.mjs';
+import { combineStoryboardText } from '../storyboard.mjs';
 
 const input = { prompt: 'A claymation fox opens a green door.' };
 const formatted = 'integrated_multimodal_description: [Shot 1] Claymation, a small fox opens a green door. The camera holds a static shot.\n\noverall_soundscape: The hinge creaks as the door opens.\n\nnon_diegetic_music: N/A';
+const storyboardInput = {
+  outputFormat: 'storyboard', prompt: 'A small red robot opens a door. No music.',
+  assets: [{ id: 'robot', type: 'picture', description: 'Small red robot identity.' }],
+  storyboard: { secondsPerChunk: 10, chunkCount: 1 }, music: 'none',
+};
+const storyboardInputs = {
+  shared_continuity: 'Keep the same small red robot and green door throughout.',
+  script: '[chunk 1]\nsubject_definitions: <Subject 1> is the small red robot from <Picture 1>.\n\nsummary: [reference generation] <Subject 1> opens a green door.\n\nretention_analysis: <Subject 1> (appears in [Shot 1]): fully_preserved - robot identity is retained.\n\ndetailed_description: The visual style follows the reference. [Shot 1] <Subject 1>, the small red robot, stands beside the green door. From 1.000 to 8.000 seconds, the robot opens the door.\n\noverall_soundscape: The hinge creaks as the door opens.\n\nnon_diegetic_music: N/A',
+};
+const storyboardText = `[shared]\n${storyboardInputs.shared_continuity}\n\n${storyboardInputs.script}`;
 
 function fakeProvider(overrides = {}) {
   const calls = { status: 0, complete: [] };
@@ -82,6 +94,17 @@ test('browser voice catalog is served as JavaScript without inference', async (t
   assert.equal(provider.calls.complete.length, 0);
 });
 
+test('project and timeline browser modules are served without inference', async (t) => {
+  const { provider, request } = await start(t);
+  for (const path of ['/projects.mjs', '/project-store.mjs', '/timeline.mjs', '/timeline-editor.js', '/completion-sounds.js']) {
+    const response = await request(path);
+    assert.equal(response.status, 200);
+    assert.match(response.headers['content-type'], /text\/javascript/);
+    assert.match(response.data, /export (?:async )?function/);
+  }
+  assert.equal(provider.calls.complete.length, 0);
+});
+
 test('LAN deployment blocks forwarded requests and distinguishes private clients', async (t) => {
   const { request, provider } = await start(t);
   assert.equal((await request('/api/status', { headers: { 'X-Forwarded-For': '192.168.1.20' } })).status, 403);
@@ -132,6 +155,9 @@ test('shared manager rejects missing or stale connection fingerprints before any
     assert.equal(stale.status, 409);
     assert.equal(stale.data.code, 'connection_changed');
     assert.match(stale.data.error, /No model request was sent/);
+    const staleRepair = await request('/api/repair', { method: 'POST', body: { ...input, text: formatted, connectionFingerprint } });
+    assert.equal(staleRepair.status, 409);
+    assert.equal(staleRepair.data.code, 'connection_changed');
   }
   assert.deepEqual(calls.complete, []);
   assert.equal(calls.status, statusCalls, 'a rejected rewrite does not even contact provider status');
@@ -139,6 +165,11 @@ test('shared manager rejects missing or stale connection fingerprints before any
   assert.equal(reviewed.status, 200);
   assert.equal(reviewed.data.provider, 'openrouter');
   assert.equal(calls.complete.length, 1);
+  const repaired = await request('/api/repair', { method: 'POST', body: { ...input, text: formatted, connectionFingerprint: changed.data.connectionFingerprint } });
+  assert.equal(repaired.status, 200);
+  assert.equal(repaired.data.provider, 'openrouter');
+  assert.equal(repaired.data.repair.reason, 'unchanged');
+  assert.equal(calls.complete.length, 2, 'Manual repair uses only the reviewed connection once');
 });
 
 test('a delayed old status remains paired with old settings and cannot overwrite the new cache', async (t) => {
@@ -230,12 +261,156 @@ test('one rewrite returns the formatted result, metadata and independent validat
   const response = await request('/api/rewrite', { method: 'POST', body: input });
   assert.equal(response.status, 200);
   assert.equal(response.data.text, formatted);
+  assert.equal(response.data.storyboardInputs, undefined);
   assert.equal(response.data.model, 'synthetic/test');
   assert.deepEqual(response.data.validation.errors, []);
   assert.deepEqual(response.data.usage, { total_tokens: 42 });
   assert.equal(provider.calls.complete.length, 1);
   assert.deepEqual(provider.calls.complete[0].map((message) => message.role), ['system', 'user']);
   assert.equal(JSON.parse(provider.calls.complete[0][1].content).prompt, input.prompt);
+});
+
+test('storyboard rewrite returns separate node inputs alongside the compatible canonical text', async (t) => {
+  const provider = fakeProvider({ async complete(messages) {
+    this.calls.complete.push(messages);
+    return { text: JSON.stringify(robotPlan(1, { speech: false })), model: 'synthetic/test' };
+  } });
+  const { request } = await start(t, provider);
+  const response = await request('/api/rewrite', { method: 'POST', body: storyboardInput });
+  assert.equal(response.status, 200);
+  assert.equal(response.data.text, combineStoryboardText(response.data.storyboardInputs));
+  assert.equal(response.data.storyboardInputs.shared_continuity, storyboardInputs.shared_continuity);
+  assert.match(response.data.storyboardInputs.script, /\[Shot 1\]/);
+  assert.deepEqual(response.data.validation.errors, []);
+  assert.doesNotMatch(response.data.storyboardInputs.script, /\[shared\]/);
+  assert.doesNotMatch(response.data.storyboardInputs.shared_continuity, /\[shared\]|\[chunk/);
+  assert.match(response.data.storyboardReport, /shared_continuity/);
+  assert.equal(provider.calls.complete.length, 1, 'Splitting a generated result requires no extra inference');
+});
+
+test('storyboard validation accepts separate inputs including empty continuity without provider usage', async (t) => {
+  const { request, provider } = await start(t);
+  const canonical = await request('/api/validate', { method: 'POST', body: { ...storyboardInput, text: storyboardText } });
+  const separated = await request('/api/validate', { method: 'POST', body: { ...storyboardInput, storyboardInputs } });
+  assert.equal(canonical.status, 200);
+  assert.equal(separated.status, 200);
+  assert.deepEqual(separated.data, canonical.data, 'Both representations validate the same output');
+  assert.deepEqual(separated.data.errors || separated.data.validation?.errors, []);
+  const empty = await request('/api/validate', { method: 'POST', body: { ...storyboardInput, storyboardInputs: { ...storyboardInputs, shared_continuity: '' } } });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.data.errors || empty.data.validation?.errors, []);
+  assert.equal(provider.calls.complete.length, 0);
+  assert.equal(provider.calls.status, 0);
+});
+
+test('repair HTTP preflight rejects invalid current drafts and guidance before provider work', async (t) => {
+  const { request, provider } = await start(t);
+  for (const body of [input, { ...input, text: '' }, { ...input, text: 123 }, { ...input, text: 'x'.repeat(80001) },
+    ...[null, 42, [], 'x'.repeat(6001)].map(repairGuidance => ({ ...input, text: formatted, repairGuidance })),
+    { ...input, storyboardInputs }, { ...storyboardInput, storyboardInputs: {} },
+    { ...storyboardInput, text: storyboardText, storyboardInputs }]) {
+    const response = await request('/api/repair', { method: 'POST', body });
+    assert.equal(response.status, 400);
+    assert.equal(typeof response.data.error, 'string');
+  }
+  assert.equal((await request('/api/repair', { method: 'POST', headers: { Origin: 'http://elsewhere' }, body: { ...input, text: formatted } })).status, 403);
+  assert.equal((await request('/api/repair', { method: 'POST', headers: { 'X-Forwarded-For': '127.0.0.1' }, body: { ...input, text: formatted } })).status, 403);
+  assert.equal((await request('/api/repair', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: { ...input, text: formatted } })).status, 415);
+  assert.equal((await request('/api/repair', { method: 'POST', body: '{broken' })).status, 400);
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: 'x'.repeat(170000) } })).status, 413);
+  assert.equal(provider.calls.complete.length, 0);
+  assert.equal(provider.calls.status, 0);
+});
+
+test('repair HTTP returns recomputed issues, accepted output and separate storyboard fields', async (t) => {
+  const provider = fakeProvider({ async complete(messages) { this.calls.complete.push(messages); return { text: storyboardText, provider: 'Ollama' }; } });
+  const { request } = await start(t, provider);
+  const original = { ...storyboardInputs, script: storyboardInputs.script.replace('detailed_description: The visual style follows the reference. [Shot 1]', 'detailed_description: The visual style follows the reference.') };
+  const response = await request('/api/repair', { method: 'POST', body: { ...storyboardInput, storyboardInputs: original,
+    repairGuidance: 'Keep the door green.', validation: { errors: [], warnings: [] } } });
+  assert.equal(response.status, 200);
+  assert.equal(provider.calls.complete.length, 1, 'Manual Ollama repair has no automatic second correction');
+  assert.ok(response.data.previousValidation.errors.length);
+  assert.deepEqual(response.data.validation.errors, []);
+  assert.deepEqual(response.data.storyboardInputs, storyboardInputs);
+  assert.equal(response.data.text, storyboardText);
+  assert.deepEqual(response.data.repair, { accepted: true, changed: true, reason: 'accepted' });
+  assert.match(response.data.storyboardReport, /shared_continuity/);
+});
+
+test('a running repair shares the lock with repairs, rewrites, assets and connection changes', async (t) => {
+  let release, began, settingCalls = 0, assetCalls = 0, completeCalls = 0;
+  const started = new Promise(resolve => { began = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const provider = fakeProvider({ async complete() { completeCalls++; began(); return pending; },
+    async configure() { settingCalls++; }, async test() { settingCalls++; }, async describeAssets() { assetCalls++; } });
+  const { request } = await start(t, provider);
+  t.after(() => release({ text: formatted }));
+  const first = request('/api/repair', { method: 'POST', body: { ...input, text: formatted } });
+  await started;
+  for (const [path, body] of [['/api/repair', { ...input, text: formatted }], ['/api/rewrite', input],
+    ['/api/assets/suggest', input], ['/api/assets/describe', {}], ['/api/settings', {}], ['/api/connection/test', {}]]) {
+    assert.equal((await request(path, { method: 'POST', body })).status, 409, path);
+  }
+  assert.equal((await request('/api/validate', { method: 'POST', body: { ...input, text: formatted } })).status, 200);
+  assert.equal(completeCalls, 1);
+  assert.equal(settingCalls, 0);
+  assert.equal(assetCalls, 0);
+  release({ text: formatted });
+  assert.equal((await first).status, 200);
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 200);
+  assert.equal(completeCalls, 2);
+});
+
+test('connection changes in progress block repair before completion work', async (t) => {
+  let release, began;
+  const started = new Promise(resolve => { began = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  const provider = fakeProvider({ async configure() { began(); return pending; } });
+  const { request } = await start(t, provider);
+  t.after(() => release({ settings: {}, provider: {} }));
+  const save = request('/api/settings', { method: 'POST', body: {} });
+  await started;
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 409);
+  assert.equal(provider.calls.complete.length, 0);
+  release({ settings: {}, provider: {} });
+  assert.equal((await save).status, 200);
+});
+
+test('failed and malformed repair replies return 502 without retry and release the busy lock', async (t) => {
+  let calls = 0;
+  const replies = [null, { text: '' }, { text: 'Not a complete H3 prompt.' }, { text: formatted, finish_reason: 'length' }];
+  const provider = fakeProvider({ async complete() {
+    const index = calls++;
+    if (index === 0) throw Object.assign(new Error('Reply limit reached.'), { code: 'OLLAMA_OUTPUT_LIMIT' });
+    return index <= replies.length ? replies[index - 1] : { text: formatted };
+  } });
+  const { request } = await start(t, provider);
+  for (let index = 0; index <= replies.length; index++) {
+    const response = await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } });
+    assert.equal(response.status, 502);
+    assert.equal(response.data.text, undefined, 'No partial output is offered to replace the current draft');
+    assert.equal(typeof response.data.error, 'string');
+    assert.equal(calls, index + 1);
+  }
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 200);
+});
+
+test('storyboard validation rejects malformed split values and duplicate shared blocks before inference', async (t) => {
+  const { request, provider } = await start(t);
+  for (const invalid of [
+    null, [], {},
+    { ...storyboardInputs, shared_continuity: 42 },
+    { ...storyboardInputs, script: 42 },
+    { ...storyboardInputs, script: storyboardText },
+    { ...storyboardInputs, shared_continuity: '[shared]\nRepeated shared header.' },
+  ]) {
+    const response = await request('/api/validate', { method: 'POST', body: { ...storyboardInput, storyboardInputs: invalid } });
+    assert.equal(response.status, 400, JSON.stringify(invalid));
+    assert.equal(typeof response.data.error, 'string');
+  }
+  assert.equal(provider.calls.complete.length, 0);
+  assert.equal(provider.calls.status, 0);
 });
 
 test('a running rewrite rejects concurrent paid work but permits local validation', async (t) => {
@@ -251,6 +426,7 @@ test('a running rewrite rejects concurrent paid work but permits local validatio
   await started;
   const second = await request('/api/rewrite', { method: 'POST', body: input });
   assert.equal(second.status, 409);
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted } })).status, 409);
   assert.equal(paidCalls, 1);
   const validation = await request('/api/validate', { method: 'POST', body: { ...input, text: formatted } });
   assert.equal(validation.status, 200);
@@ -309,6 +485,7 @@ test('asset suggestions use the saved connection, preserve numbered slots and sh
   const first = request('/api/assets/suggest', { method: 'POST', body: { ...input, mode: 'reference', connectionFingerprint } });
   await started;
   assert.equal((await request('/api/rewrite', { method: 'POST', body: { ...input, connectionFingerprint } })).status, 409);
+  assert.equal((await request('/api/repair', { method: 'POST', body: { ...input, text: formatted, connectionFingerprint } })).status, 409);
   assert.equal(provider.calls.complete.length, 0);
   finish({ assets: [{ type: 'picture', sourceNumber: 2, description: 'The door.' }], warnings: [] });
   const response = await first;

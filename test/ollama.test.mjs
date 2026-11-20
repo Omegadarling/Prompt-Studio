@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createProvider, DEFAULT_MODEL, normalizeProviderSettings } from '../provider.mjs';
+import { repair } from '../repair.mjs';
 
 const settings = { kind: 'ollama', baseUrl: 'http://192.168.1.20:11434', model: 'qwen3.5:latest' };
 const messages = [{ role: 'system', content: 'Synthetic formatting instruction.' }, { role: 'user', content: 'Synthetic scene.' }];
@@ -14,6 +19,52 @@ test('provider defaults are local while no-settings legacy factory remains OpenR
   assert.deepEqual(createProvider({ env: {} }).settings, { kind: 'openrouter', baseUrl: '', model: DEFAULT_MODEL });
   assert.deepEqual(createProvider({ settings, env: { OPENROUTER_API_KEY: 'unused' } }).settings, settings);
   assert.equal(normalizeProviderSettings({ kind: 'openrouter' }).model, DEFAULT_MODEL);
+});
+
+test('saved OpenRouter connector preserves ordinary requests and receives every explicit repair turn', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'h3-connector-test-'));
+  t.after(async () => {
+    assert.equal(dirname(resolve(directory)), resolve(tmpdir()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const adapter = join(directory, 'connector.mjs');
+  const draft = 'integrated_multimodal_description: A fox opens the green door. The camera stays low.\n\noverall_soundscape: A hinge creaks.\n\nnon_diegetic_music: N/A';
+  const candidate = draft.replace('A fox', '[Shot 1] A fox');
+  await writeFile(adapter, `export const calls = [];
+export function createOpenRouterDispatcher() {
+  return async (name, args) => {
+    calls.push({ name, args });
+    return { choices: [{ finish_reason: 'stop', message: { content: ${JSON.stringify(candidate)} } }] };
+  };
+}
+`, 'utf8');
+  const connector = await import(pathToFileURL(adapter).href);
+  const provider = createProvider({
+    settings: { kind: 'openrouter', model: 'synthetic/selected-model' },
+    env: { H3_CONNECTOR_PATH: adapter },
+    fetchImpl: async () => assert.fail('The saved connector must not use the direct API path'),
+  });
+  await provider.complete(messages);
+  assert.deepEqual(connector.calls[0], { name: 'chat_completion', args: {
+    model: 'synthetic/selected-model', systemPrompt: messages[0].content, prompt: messages[1].content,
+    temperature: 0.2, maxTokens: 8192,
+  } });
+  const guidance = 'Keep the manually edited "low camera" wording.\nFix only the missing shot label.';
+  const result = await repair({ prompt: 'A fox opens a door.', text: draft, repairGuidance: guidance }, provider);
+  assert.equal(connector.calls.length, 2, 'Repair sends exactly one connector request');
+  const request = connector.calls[1];
+  assert.equal(request.name, 'chat_completion');
+  assert.equal(request.args.model, 'synthetic/selected-model');
+  assert.match(request.args.systemPrompt, /EXPLICIT REPAIR OF THE CURRENT EDITED DRAFT/);
+  const turns = JSON.parse(request.args.prompt.slice(request.args.prompt.indexOf('{'))).messages;
+  assert.deepEqual(turns.map(turn => turn.role), ['user', 'assistant', 'user']);
+  assert.equal(JSON.parse(turns[0].content).prompt, 'A fox opens a door.');
+  assert.equal(turns[1].content, draft, 'The current edited draft reaches the connector intact');
+  const repairRequest = JSON.parse(turns[2].content);
+  assert.equal(repairRequest.repairGuidance, guidance);
+  assert.ok(repairRequest.validationIssues.errors.includes('The main description must contain [Shot 1].'));
+  assert.equal(result.text, candidate);
+  assert.equal(result.repair.accepted, true);
 });
 
 test('only bare private addresses and local hostnames are accepted', () => {
@@ -61,7 +112,7 @@ test('completion sends one non-streaming local chat with thinking disabled and e
   const result = await provider.complete(messages);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, `${settings.baseUrl}/api/chat`);
-  assert.deepEqual(JSON.parse(calls[0].options.body), { model: settings.model, messages, stream: false, think: false, options: { temperature: 0.2, num_ctx: 32768, num_predict: 12288 }, keep_alive: '5m' });
+  assert.deepEqual(JSON.parse(calls[0].options.body), { model: settings.model, messages, stream: false, think: false, options: { temperature: 0.2, num_ctx: 65536, num_predict: 32768 }, keep_alive: '5m' });
   assert.equal(result.text, completion.message.content);
   assert.equal(result.provider, 'Ollama');
   assert.deepEqual(result.usage, { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, total_duration_ns: 12345, load_duration_ns: 123 });
@@ -114,11 +165,13 @@ test('caller time budgets reach the local transport, are capped, and cancel with
   await assert.rejects(provider.complete(messages, { timeoutMs: 20 }), /generation limit/);
   assert.equal(calls, 1, 'a timeout must not retry internally');
   await provider.complete(messages, { timeoutMs: 500000 });
-  assert.deepEqual(timeouts, [20, 300000]);
+  await provider.complete(messages);
+  await provider.complete(messages, { timeoutMs: 2000000 });
+  assert.deepEqual(timeouts, [20, 500000, 1800000, 1800000]);
   for (const timeoutMs of [0, -1, 1.5, '1000', NaN, Infinity]) {
     await assert.rejects(provider.complete(messages, { timeoutMs }), /positive whole number/);
   }
-  assert.equal(calls, 2, 'invalid budgets must not send a request');
+  assert.equal(calls, 4, 'invalid budgets must not send a request');
 });
 
 test('hostnames are checked each time and no public or mixed result is contacted', async () => {
@@ -244,7 +297,7 @@ test('structured responses reject invalid JSON, wrong schemas, empty values and 
 test('the transport instruction is included in the context budget and invalid modes never send requests', async () => {
   let calls = 0;
   const provider = createProvider({ settings, fetchImpl: async () => { calls++; return response(completion); } });
-  const nearLimit = [{ role: 'system', content: 'x'.repeat(79500) }];
+  const nearLimit = [{ role: 'system', content: 'x'.repeat(98000) }];
   await assert.rejects(provider.complete(nearLimit, { mode: 'reference' }), /Nothing was truncated/);
   await assert.rejects(provider.complete(messages, { mode: 'invalid' }), /valid H3 mode/);
   assert.equal(calls, 0);
@@ -381,4 +434,20 @@ test('asset metadata and generation share the caller deadline', async (t) => {
   assert.equal(timeouts.length, 2);
   assert.ok(timeouts[0] <= 1000 && timeouts[0] > 900);
   assert.ok(timeouts[1] <= 985 && timeouts[1] > 0);
+});
+
+test('longer script generation does not extend asset-description or metadata limits', async t => {
+  const timeouts = [];
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(Date, 'now', () => 1000);
+  t.mock.method(AbortSignal, 'timeout', milliseconds => { timeouts.push(milliseconds); return originalTimeout(milliseconds); });
+  const provider = createProvider({ settings, fetchImpl: async url => {
+    if (url.endsWith('/api/tags')) return response({ models: [{ name: settings.model }] });
+    if (url.endsWith('/api/show')) return response({ capabilities: ['completion'] });
+    return response({ ...completion, message: { content: JSON.stringify(assetReply) } });
+  } });
+  await provider.status();
+  await provider.describeAssets(messages);
+  await provider.describeAssets(messages, { timeoutMs: 1800000 });
+  assert.deepEqual(timeouts, [8000, 8000, 300000, 8000, 300000]);
 });

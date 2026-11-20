@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
+import { createTimelineEditor } from '../public/timeline-editor.js';
+import { createCompletionSounds } from '../public/completion-sounds.js';
+import * as projects from '../projects.mjs';
 import { numberAssets, serializeAssets, MAX_ASSETS, MAX_ASSET_DESCRIPTION_LENGTH, MAX_REFERENCE_NOTES_LENGTH } from '../assets.mjs';
 import { VOICE_PRESETS, VOICE_GROUPS, MAX_CHARACTER_VOICES, MAX_VOICE_DESCRIPTION_LENGTH, MAX_CHARACTER_NAME_LENGTH } from '../voices.mjs';
 
-const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import \{[^}]+\} from '\/(?:assets|voices)\.mjs';\s*/gm, '');
+const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import \{[^}]+\} from '\/(?:(?:assets|voices|projects|project-store)\.mjs|(?:timeline-editor|completion-sounds)\.js)';\s*/gm, '');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 
 // Exercise the shipped UI's event listeners with synthetic elements and no real inference.
@@ -48,7 +51,8 @@ async function createUI(options = {}) {
   const mediaRequests = [];
   const suggestionRequests = [];
   const response = (data) => ({ ok: true, status: 200, json: async () => data });
-  const context = createContext({
+  const context = createContext({ createTimelineEditor, createCompletionSounds,
+    ...projects, listSavedProjects: async () => [], saveSavedProject: async () => { throw new Error('Unexpected project save'); }, readSavedProject: async () => { throw new Error('Unexpected project open'); },
     document: { getElementById: get, addEventListener() {}, createElement: element, body: { append() {} } },
     window: { confirm() { throw new Error('Native confirmation must never be opened.'); },
       AudioContext: class {
@@ -506,7 +510,28 @@ test('replacing a card file preserves its description on provider failure', asyn
   assert.equal(ui.get('asset-files-add').disabled, false);
 });
 
-test('oversized and unsupported files are rejected before inference', async () => {
+test('large reference videos send three bounded frames without reading the original file into JavaScript', async () => {
+  const ui = await createUI();
+  ui.get('mode').value = 'reference'; ui.change('mode', 'change');
+  const file = fixtureFile('large-reference.mp4', 'video/mp4', 2 * 1024 * 1024 * 1024 + 1);
+  file.arrayBuffer = async () => assert.fail('Reference analysis must not copy original video bytes');
+  const pending = ui.upload([file]); await nextTask();
+  assert.equal(ui.mediaRequests.length, 1);
+  assert.equal(ui.get('asset-list').children.length, 1);
+  const input = ui.mediaRequests[0].input;
+  assert.equal(input.asset.type, 'video');
+  assert.equal(input.asset.frames.length, 3);
+  assert.equal(input.asset.data, undefined);
+  assert.equal(input.asset.size, undefined);
+  assert.ok(JSON.stringify(input).length < 2000);
+  assert.ok(ui.canvases.every(canvas => Math.max(canvas.width, canvas.height) <= 1280));
+  ui.completeMedia(0, { description: 'A locked-off garden view.', warnings: [] }); await pending;
+  assert.equal(cardDescription(ui.get('asset-list').children[0]).value, 'A locked-off garden view.');
+  assert.match(ui.get('asset-media-help').textContent, /no fixed source-file size cap/);
+  assert.match(ui.get('asset-media-help').textContent, /128 MiB saved-project limit/);
+});
+
+test('oversized pictures/audio and unsupported files are rejected before inference', async () => {
   const ui = await createUI();
   ui.get('mode').value = 'reference'; ui.change('mode', 'change');
   await ui.upload([fixtureFile('too-big.png', 'image/png', 10 * 1024 * 1024 + 1), fixtureFile('long.mp3', 'audio/mpeg', 24 * 1024 * 1024 + 1), fixtureFile('animation.gif', 'image/gif')]);

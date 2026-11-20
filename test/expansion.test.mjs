@@ -48,6 +48,7 @@ test('two-pass rewrite keeps original brief authoritative, honors the deadline a
   assert.equal(seen.length, 2);
   assert.equal(seen[0].context.task, 'expand');
   assert.equal(seen[1].context.creativity, 'fluff');
+  assert.equal(seen[1].context.timing, 'cued');
   assert.ok(seen[1].context.timeoutMs <= seen[0].context.timeoutMs);
   const source = JSON.parse(seen[1].messages[1].content);
   assert.equal(source.originalBrief, raw.prompt);
@@ -57,6 +58,25 @@ test('two-pass rewrite keeps original brief authoritative, honors the deadline a
   assert.deepEqual(raw, original); assert.equal(result.usage.total_tokens, 60);
   assert.ok(result.validation.warnings.some(w => /Fluff up produced a short/.test(w)));
   assert.equal(result.text, formatted);
+});
+
+test('expansion leaves missing times for formatting and never promotes draft guesses to user constraints', async () => {
+  const brief = 'A fox approaches a tree, stops at 3 seconds, then looks up. One static continuous shot. No music.';
+  for (const timing of ['cued', 'natural']) {
+    const seen = [];
+    await rewrite({ ...raw, prompt: brief, timing }, { async complete(messages, context) {
+      seen.push({ messages, context });
+      return { text: seen.length === 1 ? expansion() : formatted, provider: 'Synthetic' };
+    } });
+    assert.equal(seen.length, 2);
+    assert.match(seen[0].messages[0].content, /Leave untimed actions untimed/);
+    assert.match(seen[0].messages[0].content, /keeping storyboard times global/);
+    const formatting = seen[1];
+    assert.equal(formatting.context.timing, timing);
+    assert.equal(JSON.parse(formatting.messages[1].content).originalBrief, brief);
+    assert.match(formatting.messages[0].content, /Any time invented in the expansion draft is an estimate, not a user requirement/);
+    assert.match(formatting.messages[0].content, /For natural timing in ordinary H3 output, discard draft-invented timestamps/);
+  }
 });
 
 test('failed expansion stops before formatting; failed formatting never starts a retry', async () => {

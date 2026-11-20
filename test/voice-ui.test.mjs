@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
+import { createTimelineEditor } from '../public/timeline-editor.js';
+import { createCompletionSounds } from '../public/completion-sounds.js';
+import * as projects from '../projects.mjs';
 import * as assets from '../assets.mjs';
 import * as voices from '../voices.mjs';
 
-const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import \{[^}]+\} from '\/(?:assets|voices)\.mjs';\s*/gm, '');
+const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import \{[^}]+\} from '\/(?:(?:assets|voices|projects|project-store)\.mjs|(?:timeline-editor|completion-sounds)\.js)';\s*/gm, '');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 
 // Run the actual UI handlers, retaining pending responses to exercise stale checks and failures.
@@ -26,7 +29,8 @@ async function createUI() {
   for (const id of ['example-confirmation', 'asset-review', 'storyboard-report-section']) get(id).hidden = true;
   const requests = [];
   const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async () => data });
-  const context = createContext({
+  const context = createContext({ createTimelineEditor, createCompletionSounds,
+    ...projects, listSavedProjects: async () => [], saveSavedProject: async () => { throw new Error('Unexpected project save'); }, readSavedProject: async () => { throw new Error('Unexpected project open'); },
     ...assets, ...voices,
     document: { getElementById: get, addEventListener() {}, createElement: element, body: { append() {} } },
     window: {}, navigator: {}, URL, Blob, AbortController, clearTimeout,

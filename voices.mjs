@@ -104,9 +104,9 @@ function descriptionForVoice(body, voice, anchors) {
 
 /** Mechanical placement checks only; character ownership still needs review. */
 export function checkCharacterVoices(body, definitions, voices, { silent = false } = {}) {
-  const errors = [], warnings = [], bindings = [];
-  if (!voices.length) return { errors, warnings, bindings };
-  if (silent) return { errors, warnings: ['Character voice presets are inactive because complete silence is selected or requested.'], bindings };
+  const errors = [], warnings = [], reviewNotes = [], bindings = [];
+  if (!voices.length) return { errors, warnings, reviewNotes, bindings };
+  if (silent) return { errors, warnings, reviewNotes: ['Character voice presets are inactive because complete silence is selected or requested.'], bindings };
   const anchors = voiceAnchors(body, definitions, voices);
   const quotes = [...body.matchAll(/<d>[\s\S]*?<\/d>|"[^"\n]*"/g)].map(m => m[0]).join('\n');
   for (const voice of voices) {
@@ -125,15 +125,15 @@ export function checkCharacterVoices(body, definitions, voices, { silent = false
     if (owners.has(speaker) && owners.get(speaker) !== name) errors.push(`${speaker} is assigned to more than one selected character; give each vocal source its own stable ID.`);
     owners.set(speaker, name);
   }
-  warnings.push('Review that each selected voice belongs to the intended character and fits any audio reference. Text directions guide a performance; they do not guarantee an identical voice.');
-  return { errors: [...new Set(errors)], warnings, bindings };
+  reviewNotes.push('Review that each selected voice belongs to the intended character and fits any audio reference. Text directions guide a performance; they do not guarantee an identical voice.');
+  return { errors: [...new Set(errors)], warnings, reviewNotes, bindings };
 }
 
 /** Insert only the explicitly selected performance text for an identifiable
  * vocal source. Never rewrite dialogue, invent an ID, or guess an absent name. */
 export function applyVoiceDirections(text, input) {
   if (typeof text !== 'string' || !input.characterVoices?.length || input.audio === 'silent'
-    || /\b(?:complete|total|absolute) silence\b|\b(?:completely|entirely|fully) silent\b|\bsilent video\b|\bno audio\b/i.test(input.prompt)) return text;
+    || (!input.rewriteInstructions?.trim() && /\b(?:complete|total|absolute) silence\b|\b(?:completely|entirely|fully) silent\b|\bsilent video\b|\bno audio\b/i.test(input.prompt))) return text;
   const voices = normalizeCharacterVoices(input.characterVoices);
   // Each chunk is handled separately; shared continuity cannot satisfy a chunk.
   return text.split(/(?=^\[chunk [1-8]\][ \t]*$)/m).map(section => {

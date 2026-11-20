@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#171918">
-  <title>Prompt Studio · 1.5.0</title>
+  <title>Prompt Studio · 1.26.0</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%23e9b96e'/%3E%3Ctext x='24' y='31' text-anchor='middle' font-family='Arial' font-weight='bold' font-size='23' fill='%23171918'%3EPS%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
@@ -15,7 +15,7 @@
   <div class="app-shell">
     <header class="masthead">
       <a class="brand" href="/" aria-label="Prompt Studio home"><span class="brand-mark" aria-hidden="true">PS<span></span></span><span>Prompt Studio</span></a>
-      <div class="version"><span id="hosting-label">PROMPT WORKSPACE</span> <span class="dot" aria-hidden="true"></span> <span id="version">v1.5.0</span></div>
+      <div class="version"><span id="hosting-label">PROMPT WORKSPACE</span> <span class="dot" aria-hidden="true"></span> <span id="version">v1.26.0</span></div>
     </header>
 
     <main>
@@ -24,37 +24,62 @@
         <div class="workflow" aria-label="Workflow: brief, format, create"><span class="workflow-step"><b>01</b> Your brief</span><span class="workflow-line" aria-hidden="true"></span><span class="workflow-step"><b>02</b> H3 prompt</span><span class="workflow-line" aria-hidden="true"></span><span class="workflow-step"><b>03</b> Your next shot</span></div>
       </section>
 
+      <details class="project-bar section-disclosure" aria-labelledby="project-heading" data-collapse-key="projects" open id="projects-section">
+        <summary class="project-heading"><h2 id="project-heading">Your projects</h2><span class="summary-note">Keep a scene. Start a variation.</span></summary>
+        <div class="project-grid">
+          <div class="field"><label for="project-name">Current project name</label><input type="text" id="project-name" maxlength="120" placeholder="e.g. Rainy station scene" autocomplete="off"><div class="project-buttons"><button type="button" class="secondary-button save-connection" id="project-save">Save project</button><button type="button" class="secondary-button" id="project-save-copy">Save a copy</button></div><p class="field-help">Save your open workspace, or save a copy with your latest edits.</p><div class="project-buttons"><button type="button" class="text-button" id="project-export">Export file</button><button type="button" class="text-button" id="project-import">Import file</button></div></div>
+          <div class="field"><div class="field-label-row"><label for="project-saved">Saved projects <span class="count" id="project-count"></span></label><button type="button" class="text-button" id="project-refresh">Refresh</button></div><select id="project-saved" size="6" aria-describedby="project-list-status"><option value="">No saved projects yet</option></select><p class="field-help" id="project-list-status" role="status">Loading saved projects…</p><div class="project-buttons"><button type="button" class="secondary-button" id="project-open" disabled>Open project</button><button type="button" class="secondary-button" id="project-duplicate" disabled>Duplicate</button><button type="button" class="text-button danger-button" id="project-delete" disabled>Delete</button></div></div>
+        </div>
+        <input type="file" id="project-file-input" accept=".json,.promptstudio.json,application/json" hidden tabindex="-1">
+        <p class="field-help">Saves your brief, settings, reference files, voices, and output in this browser. Export a file for backup or another device. Clearing browser data removes saved projects. AI connection settings stay separate.</p>
+        <p class="project-status" id="project-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div class="project-confirmation" id="project-confirmation" hidden><p id="project-confirm-message"></p><div class="project-buttons"><button type="button" class="secondary-button" id="project-replace">Open and replace</button><button type="button" class="text-button" id="project-cancel">Keep current</button></div></div>
+        <div class="project-confirmation" id="project-delete-confirmation" hidden role="group" aria-labelledby="project-delete-message"><p id="project-delete-message"></p><div class="project-buttons"><button type="button" class="secondary-button danger-button" id="project-delete-confirm">Delete saved project</button><button type="button" class="text-button" id="project-delete-cancel">Keep project</button></div></div>
+      </details>
+
       <div class="connection" id="connection" data-state="loading"><span class="connection-dot" aria-hidden="true"></span><p id="connection-message">Checking your AI connection…</p><button type="button" class="text-button" id="connection-retry" hidden>Check again</button></div>
-      <details class="connection-settings" id="connection-settings">
-        <summary><span>AI connection</span><span class="connection-summary" id="connection-summary">Choose an Ollama or OpenRouter model</span></summary>
+      <details class="connection-settings" id="connection-settings" data-collapse-key="connection">
+        <summary><span>AI connection</span><span class="connection-summary" id="connection-summary">Choose your AI provider and model</span></summary>
         <form id="connection-form">
           <fieldset id="connection-fields">
             <legend class="sr-only">AI connection settings</legend>
             <div class="connection-grid">
-              <div class="field"><label for="connection-kind">AI provider</label><select id="connection-kind" name="kind"><option value="ollama">Ollama · local or shared computer</option><option value="openrouter">OpenRouter · cloud</option></select></div>
-              <div class="field" id="connection-url-field"><label for="connection-url">Ollama address</label><input type="url" id="connection-url" name="baseUrl" value="http://127.0.0.1:11434" placeholder="http://127.0.0.1:11434" autocomplete="off" spellcheck="false" aria-describedby="connection-host-help"></div>
-              <div class="field"><label for="connection-model">Model</label><input type="text" id="connection-model" name="model" value="qwen3.5:latest" list="connection-models" placeholder="qwen3.5:latest" maxlength="200" autocomplete="off" spellcheck="false" required aria-describedby="connection-model-help"><datalist id="connection-models"></datalist></div>
+              <div class="field"><label for="connection-kind">AI provider</label><select id="connection-kind" name="kind"><option value="ollama">Ollama · local or shared computer</option><option value="lmstudio">LM Studio · local or shared computer</option><option value="openai">OpenAI · API key</option><option value="anthropic">Anthropic · API key</option><option value="openrouter">OpenRouter · API key</option></select></div>
+              <div class="field" id="connection-url-field"><label for="connection-url" id="connection-url-label">Ollama address</label><input type="url" id="connection-url" name="baseUrl" value="http://127.0.0.1:11434" placeholder="http://127.0.0.1:11434" autocomplete="off" spellcheck="false" aria-describedby="connection-host-help"></div>
+              <div class="field" id="connection-key-field" hidden><label for="connection-key" id="connection-key-label">API key</label><input type="password" id="connection-key" name="apiKey" maxlength="512" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="connection-key-help" disabled><p class="field-help" id="connection-key-help">Paste your API key, or leave blank to use a key already configured on the app server.</p></div>
+              <div class="field"><label for="connection-model-select" id="connection-model-label">Model</label><select id="connection-model-select" aria-describedby="connection-model-help"><option value="">Choose a model or enter a name…</option></select><div id="connection-model-manual"><label for="connection-model" id="connection-model-manual-label" class="field-help">Model name</label><input type="text" id="connection-model" name="model" value="qwen3.5:latest" placeholder="qwen3.5:latest" maxlength="200" autocomplete="off" spellcheck="false" required aria-describedby="connection-model-help"></div></div>
             </div>
             <p class="field-help" id="connection-host-help">“localhost” means the computer hosting Prompt Studio, not the device with this browser. Use the other computer’s LAN address for a shared Ollama server.</p>
             <p class="field-help" id="connection-provider-help">Ollama runs on the computer you choose. No cloud AI service or per-request API charge.</p>
-            <div class="connection-form-bottom"><p class="field-help" id="connection-model-help">Test connection lists installed models without generating anything. Connection settings are saved on the app server.</p><div class="connection-buttons"><button type="button" class="secondary-button" id="connection-test">Test connection</button><button type="submit" class="secondary-button save-connection" id="connection-save">Save connection</button></div></div>
+            <div class="connection-form-bottom"><p class="field-help" id="connection-model-help">Choose an installed model from the connected Ollama node. Refresh models reads its current list without generating anything.</p><div class="connection-buttons"><button type="button" class="secondary-button" id="connection-test">Refresh models</button><button type="submit" class="secondary-button save-connection" id="connection-save">Save connection</button></div></div>
           </fieldset>
           <p class="connection-result" id="connection-result" role="status" aria-live="polite" aria-atomic="true"></p>
         </form>
       </details>
 
-      <div class="workspace">
-        <section class="panel input-panel" aria-labelledby="brief-heading">
+      <details class="workspace-preferences section-disclosure" id="preferences-section" data-collapse-key="preferences" open>
+        <summary><span>Workspace preferences</span><span class="summary-note">Completion sound</span></summary>
+        <div class="preferences-body">
+        <div class="completion-sound-control"><label for="completion-sound">Completion sound</label><select id="completion-sound" aria-describedby="completion-sound-help"><option value="none">None</option><option value="chime">Chime</option><option value="bell">Bell</option><option value="pop">Soft pop</option><option value="arcade">Arcade</option></select><button type="button" class="secondary-button" id="completion-sound-preview" disabled>Preview</button></div>
+        <p class="field-help" id="completion-sound-help">After building a script, applying timeline edits, or an AI fix. Saved in this browser.</p>
+        <p class="completion-sound-status" id="completion-sound-status" role="status" aria-live="polite"></p>
+        </div>
+      </details>
+
+      <div class="workspace" id="workspace">
+        <section class="panel input-panel" id="brief-panel" aria-labelledby="brief-heading">
           <div class="panel-heading"><div><span class="section-number">01 / INPUT</span><h2 id="brief-heading">Your brief</h2></div><button class="text-button" id="example-button" type="button" aria-controls="example-confirmation" aria-expanded="false"><span id="example-label">Try an example</span> <span aria-hidden="true">↗</span></button></div>
           <div class="example-confirmation" id="example-confirmation" hidden><p>This replaces your brief, reference assets, and exact-text list. Your existing result will be kept.</p><button class="text-button" id="example-cancel" type="button">Cancel</button></div>
           <form id="rewrite-form">
             <fieldset id="input-fields">
               <legend class="sr-only">Video prompt settings</legend>
+              <details class="section-disclosure input-section" id="video-settings-section" data-collapse-key="video-settings" open>
+                <summary><h3>Video settings</h3><span class="summary-note">Format &amp; timing</span></summary>
               <div class="settings-row format-settings">
-                <div class="field"><label for="output-format">Output format</label><select id="output-format" name="outputFormat"><option value="h3">H3 prompt</option><option value="storyboard">ComfyUI Storyboard Director</option></select></div>
-                <div class="field" id="timing-field"><label for="timing">Event timing</label><select id="timing" name="timing" aria-describedby="timing-help"><option value="cued">Cued · add event times</option><option value="natural">Natural · no added cues</option></select></div>
+                <div class="field"><label for="output-format">Output format</label><select id="output-format" name="outputFormat"><option value="h3">H3 prompt</option><option value="storyboard" selected>ComfyUI Storyboard Director</option></select></div>
+                <div class="field" id="timing-field"><label for="timing">Event timing</label><select id="timing" name="timing" aria-describedby="timing-help"><option value="cued">Cued · estimate seconds for every action</option><option value="natural">Natural · no added cues</option></select></div>
               </div>
-              <p class="field-help timing-help" id="timing-help">Estimated event cues are editable. Their timing guides H3; final video adherence is not guaranteed.</p>
+              <p class="field-help timing-help" id="timing-help">Requests estimated seconds for every untimed action while preserving your supplied times. Review the result for missing cues and adjust the estimates.</p>
               <div class="storyboard-settings" id="storyboard-settings" hidden>
                 <p class="storyboard-workflow">MiniMax H3 Storyboard Long Reference to Video – Turbo 4-Step v1.0.0</p>
                 <div class="settings-row"><div class="field"><label for="seconds-per-chunk">Seconds per chunk</label><input type="number" id="seconds-per-chunk" name="secondsPerChunk" min="0.1" max="15" step="0.1" value="10" required disabled></div><div class="field"><label for="chunk-count">Chunk count</label><input type="number" id="chunk-count" name="chunkCount" min="1" max="8" step="1" value="4" required disabled></div></div>
@@ -65,34 +90,58 @@
                 <div class="field duration-field" id="duration-field"><label for="duration">Duration</label><div class="duration-control"><input id="duration" name="duration" type="number" min="0.01" max="600" step="0.01" value="5" required aria-label="Duration in seconds"><span aria-hidden="true">sec</span></div></div>
               </div>
               <p class="field-help mode-help" id="mode-help">Start with words. H3’s base format structures your visuals, action, and sound.</p>
+              </details>
 
-              <div class="field brief-field">
-                <div class="field-label-row"><label for="prompt">What happens in your video?</label><span id="input-count" class="count">0 characters</span></div>
+              <details class="field brief-field section-disclosure" id="scene-section" data-collapse-key="scene" open>
+                <summary><h3>Scene brief</h3><span id="input-count" class="count">0 characters</span></summary>
+                <label for="prompt">What happens in your video?</label>
                 <div class="drop-area" id="drop-area"><textarea id="prompt" name="prompt" rows="10" maxlength="16000" required spellcheck="true" placeholder="Describe the subject, action, visual style, and camera move. Include any dialogue or text exactly as you want it to appear." aria-describedby="drop-help"></textarea><div class="drop-footer"><span id="drop-help">Paste a brief or drop a .txt / .md file</span><button type="button" id="import-button" class="text-button">Browse files</button></div><div class="drop-overlay" aria-hidden="true">Drop your prompt here<span>.txt or .md</span></div></div>
                 <input type="file" id="file-input" accept=".txt,.md,text/plain,text/markdown" hidden tabindex="-1">
-              </div>
+                <div class="video-summary-actions"><button type="button" id="video-summary-add" class="secondary-button" aria-describedby="video-summary-help" disabled>Summarize video</button><span class="field-help" id="video-summary-help">Turn a video into a quick brief. Up to 2 minutes, with no fixed source-file size cap; decoding depends on your browser and device. Uses an Ollama vision model and six sampled frames, without audio.</span></div>
+                <input type="file" id="video-summary-input" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv" hidden tabindex="-1">
+                <p id="video-summary-status" class="video-summary-status" role="status" aria-live="polite" aria-atomic="true"></p>
+                <div id="video-summary-preview" class="video-summary-preview" hidden>
+                  <strong>Video summary</strong><p id="video-summary-text"></p>
+                  <div class="video-summary-actions"><button type="button" id="video-summary-use" class="secondary-button">Replace brief with summary</button><button type="button" id="video-summary-dismiss" class="text-button">Dismiss</button></div>
+                </div>
+              </details>
 
+              <details class="section-disclosure input-section" id="script-changes-section" data-collapse-key="script-changes" open>
+                <summary><h3>Script changes</h3><span class="summary-note">Direction &amp; creative freedom</span></summary>
+              <div class="field brief-field">
+                <label for="rewrite-instructions">How should this script change? <span class="optional">optional</span></label>
+                <textarea id="rewrite-instructions" name="rewriteInstructions" rows="4" maxlength="6000" spellcheck="true" placeholder="e.g. Make the action more suspenseful, simplify the dialogue, and add close-ups. Keep the ending." aria-describedby="rewrite-instructions-help"></textarea>
+                <p class="field-help" id="rewrite-instructions-help">Describe changes for the generated version. Your original script stays unchanged. Exact text and scene settings still apply.</p>
+              </div>
               <div class="field creativity-field">
                 <label for="creativity">Creative freedom</label>
-                <select id="creativity" name="creativity" aria-describedby="creativity-help"><option value="faithful">Stay faithful to my idea</option><option value="enrich">Enrich the visual detail</option><option value="fluff">Fluff up · lots of descriptive detail</option></select>
-                <p class="field-help" id="creativity-help">Fluff up expands your idea first, then formats it for H3. It uses two AI passes when you format, adding rich visual detail, atmosphere, and camera wording while keeping your idea and fixed constraints, without adding plot, characters, or dialogue.</p>
+                <select id="creativity" name="creativity" aria-describedby="creativity-help"><option value="literal">Verbatim — split and time only</option><option value="faithful" selected>Stay faithful to my idea</option><option value="enrich">Enrich the visual detail</option><option value="fluff">Fluff up · lots of descriptive detail</option></select>
+                <p class="field-help" id="creativity-help">Fluff up expands your idea first, then formats it for H3. It uses two AI passes when you format, adding rich visual detail, atmosphere, and camera wording. It follows your script changes above and preserves everything else, without adding unrequested plot, characters, or dialogue.</p>
               </div>
 
-              <section class="field character-voices" aria-labelledby="voice-heading">
-                <div class="field-label-row"><h3 class="asset-section-title" id="voice-heading">Character voices <span class="optional">optional</span></h3><span class="count" id="voice-count">0 characters</span></div>
+              </details>
+
+              <details class="field character-voices section-disclosure" aria-labelledby="voice-heading" data-collapse-key="voices" open id="voices-section">
+                <summary><h3 class="asset-section-title" id="voice-heading">Character voices <span class="optional">optional</span></h3><span class="count" id="voice-count">0 characters</span></summary>
                 <p class="field-help" id="voice-help">Use the character's name from your brief. Choose a speaking voice, then adjust its description. This shapes existing dialogue; it does not add dialogue or generate a voice preview.</p>
                 <div class="voice-list" id="voice-list" role="list" aria-label="Character speaking voices"></div>
+                <div id="voice-suggestions" class="video-summary-preview" hidden>
+                  <strong>Suggested characters from your video</strong><p id="voice-suggestions-list"></p>
+                  <p class="field-help">Review these visual labels and match them to your brief. Add them to choose their speaking voices; no voice or dialogue was inferred.</p>
+                  <div class="video-summary-actions"><button type="button" id="voice-suggestions-add" class="secondary-button">Add suggested characters</button><button type="button" id="voice-suggestions-dismiss" class="text-button">Dismiss characters</button></div>
+                  <p id="voice-suggestions-status" class="voice-notice" role="status" aria-live="polite"></p>
+                </div>
                 <button class="secondary-button voice-add" id="voice-add" type="button">+ Add character</button>
                 <p class="voice-notice" id="voice-notice" role="status" aria-live="polite" aria-atomic="true"></p>
-              </section>
+              </details>
 
-              <section class="field reference-field" id="reference-field" hidden aria-labelledby="reference-label">
-                <div class="field-label-row"><h3 class="asset-section-title" id="reference-label">Reference assets</h3><span class="count" id="asset-count">0 assets</span></div>
+              <details class="field reference-field section-disclosure" id="reference-field" hidden aria-labelledby="reference-label" data-collapse-key="references" open>
+                <summary><h3 class="asset-section-title" id="reference-label">Reference assets</h3><span class="count" id="asset-count">0 assets</span></summary>
                 <p class="field-help" id="reference-help">Add media to draft descriptions, or guess starter assets from your brief. Every description stays editable.</p>
                 <p class="field-help" id="asset-mode-help"></p>
                 <div class="asset-source-actions"><button type="button" class="secondary-button" id="asset-files-add">Add assets from files</button><button type="button" class="secondary-button" id="asset-suggest">Suggest from brief</button></div>
                 <input type="file" id="asset-files-input" accept="image/png,image/jpeg,image/webp,audio/*,video/*" multiple hidden tabindex="-1">
-                <p class="asset-order-help" id="asset-media-help">Media analysis uses your selected AI connection. Prompt Studio does not save files; add the originals to H3 separately. PNG/JPEG/WebP: up to 10 MiB each. Audio/video: up to 24 MiB and 2 minutes each. Video uses three sampled frames without audio. Audio descriptions use speech transcription; music and sound qualities need your notes.</p>
+                <p class="asset-order-help" id="asset-media-help">Media analysis uses your selected Ollama computer. Save project keeps your reference files in this browser; add the originals to H3 separately. PNG/JPEG/WebP: up to 10 MiB each. Audio: up to 24 MiB and 2 minutes. Video: up to 2 minutes, with no fixed source-file size cap; decoding depends on your browser and device. Video uses three sampled frames without audio. Attached files count toward the 128 MiB saved-project limit. Audio descriptions use speech transcription; music and sound qualities need your notes.</p>
                 <div class="asset-add-row"><label class="sr-only" for="asset-new-type">New asset type</label><select id="asset-new-type"><option value="picture">Picture</option><option value="audio">Audio</option><option value="video">Video</option></select><button type="button" class="secondary-button" id="asset-add">+ Add asset</button></div>
                 <div class="asset-suggestions" id="asset-suggestions" hidden><h4>Guesses from your brief</h4><p id="asset-suggestions-help"></p><div id="asset-suggestions-list"></div><p id="asset-suggestions-status" role="status"></p><div class="asset-source-actions"><button type="button" class="secondary-button" id="asset-suggestions-apply">Add all suggestions</button><button type="button" class="text-button" id="asset-suggestions-dismiss">Discard suggestions</button></div></div>
                 <div id="asset-list" class="asset-list" role="list" aria-label="Reference assets in upload order"></div>
@@ -101,21 +150,65 @@
                 <div class="asset-review" id="asset-review" hidden><p id="asset-review-message"></p><button class="text-button" id="asset-review-confirm" type="button">I reviewed the references</button></div>
                 <p class="asset-notice" id="asset-notice" role="status" aria-live="polite" aria-atomic="true"></p>
                 <textarea id="reference-notes" name="referenceNotes" hidden tabindex="-1" aria-hidden="true"></textarea>
-              </section>
+              </details>
 
-              <details class="more-options" id="more-options"><summary><span>Fine-tune the rewrite</span><span class="summary-note">Sound & exact text</span></summary><div class="options-body"><div class="settings-row audio-row"><div class="field"><label for="audio">Scene sound</label><select id="audio" name="audio"><option value="natural">Follow my brief</option><option value="silent">Silent</option></select></div><div class="field"><label for="music">Background music</label><select id="music" name="music"><option value="auto">Follow my brief</option><option value="none">No music</option></select></div></div><div class="field"><label for="exact-text">Text to preserve exactly <span class="optional">optional</span></label><textarea id="exact-text" name="exactText" rows="3" maxlength="6000" placeholder="One spoken line or on-screen text item per line." aria-describedby="exact-text-help"></textarea><p class="field-help" id="exact-text-help">Add the same wording to your brief with its speaker or placement. The checker will flag any of these lines missing from the result.</p></div></div></details>
+              <details class="more-options" id="more-options" data-collapse-key="fine-tune"><summary><span>Fine-tune the rewrite</span><span class="summary-note">Sound & exact text</span></summary><div class="options-body"><div class="settings-row audio-row"><div class="field"><label for="audio">Scene sound</label><select id="audio" name="audio"><option value="natural">Follow my brief</option><option value="silent">Silent</option></select></div><div class="field"><label for="music">Background music</label><select id="music" name="music"><option value="auto">Follow my brief</option><option value="none">No music</option></select></div></div><div class="field"><label for="exact-text">Text to preserve exactly <span class="optional">optional</span></label><textarea id="exact-text" name="exactText" rows="3" maxlength="6000" placeholder="One spoken line or on-screen text item per line." aria-describedby="exact-text-help"></textarea><p class="field-help" id="exact-text-help">Add the same wording to your brief with its speaker or placement. The checker will flag any of these lines missing from the result.</p></div></div></details>
             </fieldset>
             <div class="submit-row"><button class="primary-button" id="generate-button" type="submit" disabled><span id="generate-label">Format for H3</span><svg id="generate-arrow" aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="spinner" id="generate-spinner" hidden aria-hidden="true"></span></button><span class="shortcut">Ctrl + Enter</span></div>
+            <section class="generation-progress" id="generation-progress" aria-labelledby="generation-progress-title" hidden>
+              <div class="generation-progress-heading"><strong id="generation-progress-title">Generating your prompt</strong><span id="generation-progress-elapsed"></span></div>
+              <p class="generation-progress-model" id="generation-progress-model"></p>
+              <ol id="generation-progress-steps" aria-label="Generation steps"></ol>
+              <p class="generation-progress-detail" id="generation-progress-detail" role="status" aria-live="polite" aria-atomic="true"></p>
+              <p class="generation-progress-wait" id="generation-progress-wait" hidden>Still waiting for the model’s response. Loading and generation can take a few minutes.</p>
+            </section>
           </form>
         </section>
 
-        <section class="panel output-panel" aria-labelledby="output-heading">
+        <div class="workspace-divider" id="workspace-divider" role="separator" tabindex="0" aria-label="Resize brief and output columns" aria-orientation="vertical" aria-controls="brief-panel output-panel" aria-valuemin="25" aria-valuemax="75" aria-valuenow="50" aria-valuetext="Brief 50%, output 50%" aria-describedby="workspace-divider-help" title="Drag to resize. Arrow keys adjust; Enter or double-click resets."><span class="workspace-grip" aria-hidden="true"></span><span class="sr-only" id="workspace-divider-help">Drag or use Left and Right arrow keys to resize the columns. Press Enter or double-click for equal widths.</span></div>
+
+        <section class="panel output-panel" id="output-panel" aria-labelledby="output-heading">
           <div class="panel-heading"><div><span class="section-number">02 / OUTPUT</span><h2 id="output-heading">Your H3 prompt</h2></div><span class="format-badge" id="format-badge">BASE FORMAT</span></div>
-          <div class="storyboard-paste-help" id="storyboard-paste-help" hidden><strong>Paste into ComfyUI</strong><p>In H3 Storyboard Director, paste the output into <code>script</code>. Set <code>seconds_per_chunk</code> to <span id="paste-seconds-per-chunk">10</span> and <code>chunk_count</code> to <span id="paste-chunk-count">4</span>. Leave <code>shared_continuity</code> empty because the script includes <code>[shared]</code>.</p><p id="storyboard-settings-note"></p></div>
-          <div class="output-content"><label for="output" class="sr-only">Editable H3 prompt</label><textarea id="output" rows="22" spellcheck="false" placeholder="Your formatted prompt will appear here.&#10;&#10;Review it, make it yours, then copy it into H3." aria-describedby="output-help"></textarea><div class="output-toolbar"><span class="count" id="output-count">0 words · 0 characters</span><div class="output-actions"><button type="button" class="secondary-button" id="download-button" disabled aria-label="Download prompt as a text file"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M10 3v9m-3-3 3 3 3-3M4 13v3h12v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Save .txt</span></button><button type="button" class="secondary-button" id="copy-button" disabled><svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><rect x="7" y="7" width="9" height="10" rx="1.4" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V3H3v10h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="copy-label">Copy prompt</span></button></div></div></div>
-          <div class="validation-box" id="validation-box" data-state="empty"><div class="validation-heading"><div><span class="validation-icon" id="validation-icon" aria-hidden="true">○</span><strong id="validation-title">Ready when you are</strong></div><button type="button" class="text-button" id="validate-button" disabled>Check format</button></div><p id="validation-description">Your result will be checked for the selected H3 structure.</p><div id="validation-details"></div></div>
+          <div class="storyboard-paste-help" id="storyboard-paste-help" hidden><strong>Paste into ComfyUI</strong><p>In H3 Storyboard Director · Isolated Prompts &amp; Timeline, paste each box into its matching input: <code>shared_continuity</code> and <code>script</code>. Set <code>seconds_per_chunk</code> to <span id="paste-seconds-per-chunk">10</span> and <code>chunk_count</code> to <span id="paste-chunk-count">4</span>. The script contains only chunk sections; do not add the shared text to it again.</p><p id="storyboard-settings-note"></p></div>
+          <details class="shared-continuity-section section-disclosure" id="shared-continuity-section" hidden aria-labelledby="shared-continuity-heading" data-collapse-key="shared-continuity" open>
+            <summary><h3 id="shared-continuity-heading">Shared continuity</h3><span class="summary-note">Facts for every chunk</span></summary>
+            <label class="storyboard-output-label" for="shared-continuity-output">shared_continuity</label>
+            <p class="field-help" id="shared-continuity-help">Facts for every chunk: character identity, setting and visual style. Paste without a [shared] heading. If this box is empty, leave the node input empty.</p>
+            <div class="output-content shared-output-content"><textarea id="shared-continuity-output" rows="5" spellcheck="false" aria-describedby="shared-continuity-help" placeholder="Shared character, setting and style details will appear here."></textarea><div class="output-toolbar"><span class="count" id="shared-continuity-count">0 characters</span><div class="output-actions"><button type="button" class="secondary-button" id="download-shared-button" disabled aria-label="Download shared continuity as a text file">Save .txt</button><button type="button" class="secondary-button" id="copy-shared-button" disabled><span id="copy-shared-label">Copy shared continuity</span></button></div></div></div>
+          </details>
+          <details class="section-disclosure script-section" id="script-section" data-collapse-key="script" open>
+            <summary><h3>Script &amp; timeline</h3><span class="summary-note">Your editable result</span></summary>
+          <div class="output-view-switch" role="group" aria-label="Output view">
+            <button type="button" id="script-view-button" aria-pressed="true" aria-controls="output-script-view">Script</button>
+            <button type="button" id="timeline-view-button" aria-pressed="false" aria-controls="output-timeline-view" disabled>Timeline</button>
+          </div>
+          <label class="storyboard-output-label" id="script-output-label" for="output" hidden>script</label>
+          <div class="output-content" id="output-script-view"><label for="output" class="sr-only">Editable H3 prompt</label><textarea id="output" rows="22" spellcheck="false" placeholder="Your formatted prompt will appear here.&#10;&#10;Review it, make it yours, then copy it into H3." aria-describedby="output-help"></textarea><div class="output-toolbar"><span class="count" id="output-count">0 words · 0 characters</span><div class="output-actions"><button type="button" class="secondary-button" id="download-button" disabled aria-label="Download prompt as a text file"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M10 3v9m-3-3 3 3 3-3M4 13v3h12v-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Save .txt</span></button><button type="button" class="secondary-button" id="copy-button" disabled><svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><rect x="7" y="7" width="9" height="10" rx="1.4" stroke="currentColor" stroke-width="1.5"/><path d="M12 7V3H3v10h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="copy-label">Copy prompt</span></button></div></div></div>
+          <section class="timeline-editor" id="output-timeline-view" aria-label="Script timing editor" hidden>
+            <p class="timeline-intro">Arrange the action in each shot. Drag blocks to reorder them, or drag an edge to share time with its neighbor. Shot and chunk boundaries stay fixed.</p>
+            <p class="field-help">This is a timing editor, with no media playback. Untimed passages use estimates. Select a block for its full text and keyboard-friendly controls.</p>
+            <div id="timeline-warnings" class="timeline-warnings"></div>
+            <div id="timeline-tracks" class="timeline-tracks"></div>
+            <div id="timeline-inspector" class="timeline-inspector"></div>
+            <div class="timeline-footer">
+              <p id="timeline-status" class="timeline-status" role="status" aria-live="polite" aria-atomic="true"></p>
+              <div class="timeline-footer-actions"><button type="button" id="timeline-apply" class="primary-button">Apply &amp; return to script</button><button type="button" id="timeline-discard" class="secondary-button">Discard &amp; return to script</button></div>
+              <p class="field-help">Apply updates only the generated script. Your source, scene settings, and shared continuity stay as they are.</p>
+            </div>
+          </section>
+          </details>
+          <div class="validation-box" id="validation-box" data-state="empty"><div class="validation-heading"><div><span class="validation-icon" id="validation-icon" aria-hidden="true">○</span><strong id="validation-title">Ready when you are</strong></div><button type="button" class="text-button" id="validate-button" disabled>Check format</button></div><p id="validation-description">Your result will be checked for the selected H3 structure.</p><p id="validation-repair-summary" class="validation-repair-summary" hidden></p><div id="validation-details"></div></div>
+          <button type="button" class="text-button repair-edit-toggle" id="repair-edit-toggle" hidden aria-controls="repair-panel" aria-expanded="false">Request an AI edit</button>
+          <p class="field-help" id="literal-result-help" hidden>This result uses Verbatim mode. AI edits, AI fixes, and timeline editing are disabled to protect your source wording and order. Edit the source or choose another creative mode and generate again.</p>
+          <section class="repair-panel" id="repair-panel" hidden aria-label="AI fixes and requested edits">
+            <label for="repair-guidance" id="repair-guidance-label">Guidance for the fix (optional)</label>
+            <textarea id="repair-guidance" rows="2" maxlength="6000" placeholder="For example: keep the dialogue exactly as written and fix only the timing cues." aria-describedby="repair-help"></textarea>
+            <p class="field-help" id="repair-help">AI will revise the current result using the detected issues and your guidance. Your brief and scene settings stay in place. Review reminders do not require a fix.</p>
+            <div class="repair-actions"><button type="button" class="secondary-button" id="repair-button" disabled>Fix issues with AI</button><button type="button" class="text-button" id="repair-undo" hidden>Undo AI fix</button></div>
+            <p class="repair-status" id="repair-status" role="status" aria-live="polite" aria-atomic="true"></p>
+          </section>
           <p id="output-help" class="output-help">You can edit the result. Automated checks cover structure and selected text; review the creative intent, timing, and reference fidelity yourself.</p>
-          <section class="storyboard-report" id="storyboard-report-section" hidden aria-labelledby="storyboard-report-heading"><h3 id="storyboard-report-heading">Storyboard generation report</h3><p class="field-help" id="storyboard-report-status"></p><pre id="storyboard-report"></pre></section>
+          <details class="storyboard-report section-disclosure" id="storyboard-report-section" hidden aria-labelledby="storyboard-report-heading" data-collapse-key="report" open><summary><h3 id="storyboard-report-heading">Storyboard generation report</h3></summary><p class="field-help" id="storyboard-report-status"></p><pre id="storyboard-report"></pre></details>
         </section>
       </div>
 
@@ -124,7 +217,7 @@
       <noscript><p class="error-message">JavaScript is needed to use Prompt Studio. Enable it in your browser, then reload.</p></noscript>
     </main>
 
-    <footer><div><strong>Built around the official guides.</strong><div class="source-links" id="source-links"><a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md" target="_blank" rel="noopener noreferrer">Base & keyframes ↗</a><a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md" target="_blank" rel="noopener noreferrer">Full reference ↗</a><span>Guide snapshot · Oct 22, 2026</span></div></div><p>Formats prompts. Doesn’t generate video.<br>Your drafts are not saved between visits.</p></footer>
+    <footer><div><strong>Built around the official guides.</strong><div class="source-links" id="source-links"><a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md" target="_blank" rel="noopener noreferrer">Base & keyframes ↗</a><a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md" target="_blank" rel="noopener noreferrer">Full reference ↗</a><span>Guide snapshot · Oct 22, 2026</span></div></div><p>Formats prompts. Doesn’t generate video.<br>Save a project to reuse your scene later.</p></footer>
   </div>
 </body>
 </html>

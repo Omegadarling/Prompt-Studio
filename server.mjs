@@ -6,58 +6,184 @@ import { createProvider } from './provider.mjs';
 import { createProviderManager, connectionFingerprint } from './settings.mjs';
 import { normalizeInput, buildMessages, finalizeOutput, validateOutput } from './prompting.mjs';
 import { describeMediaAsset, suggestAssetsFromBrief } from './asset-drafting.mjs';
-import { normalizeJob, buildStoryboardMessages, validateStoryboard, storyboardReport, storyboardPlan } from './storyboard.mjs';
-import { applyVoiceDirections } from './voices.mjs';
+import { summarizeVideo } from './video-summary.mjs';
+import { normalizeJob, validateStoryboard, storyboardReport, storyboardPlan, splitStoryboardText, combineStoryboardText } from './storyboard.mjs';
+import { storyboardGenerationTransport, buildStoryboardGenerationMessages, compileStoryboardGeneration, prepareStoryboardGenerationPlan } from './storyboard-generation.mjs';
+import { buildStoryboardSubjectCorrection } from './storyboard-subject-correction.mjs';
+import { buildStoryboardFormatCorrection } from './storyboard-format-correction.mjs';
+import { assertStoryboardSourceTiming } from './storyboard-source-timing.mjs';
+import { literalGenerationTransport, buildLiteralGenerationMessages, compileLiteralGeneration, validateLiteralOutput } from './literal-generation.mjs';
+import { normalizeGeneratedFormat } from './format-output.mjs';
 import { buildExpansionMessages, parseExpansion, useExpansion } from './expansion.mjs';
+import { prepareRepair, repairPrepared } from './repair.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-export const VERSION = '1.5.0';
+const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
+const CLOUD_REWRITE_TIMEOUT_MS = 5 * 60 * 1000;
+export const VERSION = '1.26.0';
 export const APP_ID = 'minimax-h3-prompt-studio';
 const SOURCES = [
   { label: 'Base & keyframe guide', url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md' },
   { label: 'Full-reference guide', url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md' }
 ];
 
-export async function rewrite(raw, provider = createProvider()) {
+export async function rewrite(raw, provider = createProvider(), { onProgress } = {}) {
+  // Progress describes completed transitions in this orchestration, never a
+  // guessed percentage or the provider's internal reasoning/token activity.
+  const progress = (stage, label, detail) => {
+    try { onProgress?.({ stage, label, detail }); } catch { /* An observer must not change generation. */ }
+  };
+  progress('preparing', 'Preparing your request', 'Checking the brief, selected settings, and output format.');
   const input = normalizeJob(raw);
   const storyboard = input.outputFormat === 'storyboard';
-  let messages = storyboard ? buildStoryboardMessages(input) : buildMessages(input);
-  const context = { mode: input.mode, creativity: input.creativity, ...(storyboard ? { outputFormat: 'storyboard', chunkCount: input.storyboard.chunkCount, storyboard: input.storyboard } : {}) };
-  const finalize = text => applyVoiceDirections(storyboard ? text.trim() : finalizeOutput(text, input), input);
+  const providerKind = provider.settings?.kind ?? provider.kind;
+  // Local models may need much longer for large scripts. Cloud adapters retain
+  // their existing per-call limits; all passes still share one rewrite budget.
+  const generationTimeoutMs = ['openrouter', 'openai', 'anthropic'].includes(providerKind)
+    ? CLOUD_REWRITE_TIMEOUT_MS : LOCAL_GENERATION_TIMEOUT_MS;
+  if (input.creativity === 'literal') {
+    const transport = literalGenerationTransport(input);
+    progress('generating', 'Planning verbatim timing', 'The model is assigning source passages, timing, and reference metadata. Your original wording will be preserved by the app.');
+    const result = await provider.complete(buildLiteralGenerationMessages(input), { task: 'storyboard-plan', planSchema: transport.schema,
+      mode: input.mode, creativity: 'literal', timing: input.timing, outputFormat: storyboard ? 'storyboard' : 'h3', timeoutMs: generationTimeoutMs });
+    assertCompleteStoryboardResult(result);
+    progress('formatting', 'Assembling the verbatim prompt', 'Placing the original source passages into the selected H3 format.');
+    const text = compileLiteralGeneration(result.text, input);
+    // Exact source projection is an invariant, so no heuristic prose finalizer,
+    // expansion or automatic model correction may run after this compiler.
+    progress('validating', 'Checking wording and format', 'Checking source wording, timing, required sections, and reference structure.');
+    return { ...result, text, creativity: 'literal', validation: validateLiteralOutput(text, input),
+      ...(storyboard ? { storyboardReport: storyboardReport(input), storyboardInputs: splitStoryboardText(text) } : {}) };
+  }
+  // Check original global anchors before an optional expansion or model call.
+  if (storyboard) assertStoryboardSourceTiming(input);
+  let messages = storyboard ? buildStoryboardGenerationMessages(input) : buildMessages(input);
+  const context = { hasRewriteInstructions: Boolean(input.rewriteInstructions), mode: input.mode, creativity: input.creativity, timing: storyboard ? 'cued' : input.timing, ...(storyboard ? { task: 'storyboard-plan', planSchema: storyboardGenerationTransport(input).schema, outputFormat: 'storyboard', chunkCount: input.storyboard.chunkCount, storyboard: input.storyboard } : {}) };
+  // A typed plan already owns identities, voices and grammar. Running the
+  // heuristic legacy prose normalizer again could invent a second speaker ID.
+  const subjectFixes = new Set();
+  const formatFixes = new Set();
+  let subjectRepair = null;
+  let formatRepair = null;
+  const finalize = text => storyboard ? compileStoryboardGeneration(text, input, { onSubjectFix: fixes => {
+    fixes.forEach(fix => subjectFixes.add(fix));
+    progress('cleaning_subjects', 'Cleaning up subject IDs and references', 'Applying unambiguous fixes without another model request.');
+  }, onFormatFix: fixes => {
+    fixes.forEach(fix => formatFixes.add(fix));
+    progress('cleaning_format', 'Cleaning up storyboard formatting', 'Correcting field formatting and event ordering while preserving the scene and its timestamps.');
+  } }) : normalizeGeneratedFormat(finalizeOutput(text, input), input);
   const validate = text => storyboard ? validateStoryboard(text, input) : validateOutput(text, input);
-  const extra = storyboard ? { storyboardReport: storyboardReport(input) } : {};
-  const deadline = Date.now() + 300000;
+  const extra = text => storyboard ? { storyboardReport: storyboardReport(input), storyboardInputs: splitStoryboardText(text) } : {};
+  const annotateRepairs = output => {
+    if (formatRepair || formatFixes.size) {
+      const note = formatRepair?.modelAssisted
+        ? 'Storyboard formatting was repaired automatically. Review the completed descriptions and continuation text; existing scene wording, dialogue and timing were kept.'
+        : 'Storyboard formatting was cleaned up automatically without another model request. Event timestamps and dialogue were kept.';
+      output = { ...output, formatRepair: { applied: true, modelAssisted: Boolean(formatRepair?.modelAssisted), fixes: [...formatFixes] },
+        validation: { ...output.validation, reviewNotes: [...new Set([...(output.validation.reviewNotes || []), note])] } };
+    }
+    if (!subjectRepair && !subjectFixes.size) return output;
+    const note = subjectRepair?.modelAssisted
+      ? 'Subject IDs and reference lists were repaired automatically. Review the chosen reference ownership and dialogue speakers; the scene wording and timing were kept.'
+      : 'Subject IDs and reference lists were cleaned up automatically without another model request.';
+    return { ...output, subjectRepair: { applied: true, modelAssisted: Boolean(subjectRepair?.modelAssisted), fixes: [...subjectFixes] },
+      validation: { ...output.validation, reviewNotes: [...new Set([...(output.validation.reviewNotes || []), note])] } };
+  };
+  const deadline = Date.now() + generationTimeoutMs;
   let expansionUsage = null;
   if (input.creativity === 'fluff') {
     const expansionInput = storyboard ? { ...input, duration: storyboardPlan(input.storyboard).duration, durationScope: 'whole finished story; keep supplied event times global' } : input;
-    const expanded = await provider.complete(buildExpansionMessages(expansionInput), { task: 'expand', timeoutMs: Math.max(1, deadline - Date.now()) });
+    progress('expanding', 'Expanding your scene', 'The model is adding presentation detail before the final formatting pass.');
+    const expanded = await provider.complete(buildExpansionMessages(expansionInput), { task: 'expand', hasRewriteInstructions: Boolean(input.rewriteInstructions), timeoutMs: Math.max(1, deadline - Date.now()) });
     messages = useExpansion(messages, parseExpansion(expanded.text), input.prompt);
     expansionUsage = expanded.usage;
   }
   const remainingForFormat = deadline - Date.now();
   if (remainingForFormat < 1000) throw new Error('The rewrite time budget ended after expansion. Your brief and previous result are unchanged. No formatting request was sent.');
+  progress('generating', storyboard ? 'Planning the storyboard' : 'Writing your H3 prompt', storyboard
+    ? 'The model is planning subjects, actions, dialogue, and timing across the requested chunks.'
+    : 'The model is writing the prompt using your brief, reference descriptions, and selected settings.');
   const result = await provider.complete(messages, { ...context, timeoutMs: remainingForFormat });
+  if (storyboard) assertCompleteStoryboardResult(result);
   if (input.creativity === 'fluff') result.usage = mergeUsage(expansionUsage, result.usage);
-  const text = finalize(result.text);
-  const first = { ...result, ...extra, text, validation: validate(text) };
-  // A complete local draft may need one format correction. Never retry a failed
-  // generation, change providers, or consume paid cloud usage automatically.
-  if (result.provider !== 'Ollama' || !first.validation.errors.length) return first;
+  progress('formatting', storyboard ? 'Assembling storyboard chunks' : 'Formatting the prompt', storyboard
+    ? 'Converting the plan into H3 sections, reference labels, and local chunk times.'
+    : 'Applying H3 section formatting, reference labels, and selected voice directions.');
+  let text;
+  try { text = finalize(result.text); }
+  catch (error) {
+    // Complete creative plans can receive one patch of diagnosed fields. Valid
+    // scene prose, dialogue, timings and rows never come back from the model.
+    if (!storyboard) throw error;
+    const prepared = prepareStoryboardGenerationPlan(result.text, input);
+    const formatCorrection = buildStoryboardFormatCorrection(prepared.data, input);
+    const correction = formatCorrection || (error.code === 'STORYBOARD_SUBJECT_METADATA' ? buildStoryboardSubjectCorrection(prepared.data, input) : null);
+    if (!correction) throw error;
+    const repairName = formatCorrection ? 'storyboard formatting' : 'subject/reference';
+    const remaining = deadline - Date.now();
+    if (correction.requiresModel && remaining < 1000) throw new Error(`${error.message} There was no time left for the automatic ${repairName} correction.`);
+    if (formatCorrection) progress('correcting_format', 'Fixing storyboard formatting', 'The model is completing only the missing or invalid fields. Existing dialogue, scene wording and timing stay fixed.');
+    else progress('correcting_subjects', 'Fixing subject IDs and references', correction.requiresModel
+      ? 'The model is correcting only subject and Picture assignments. Scene wording and timing stay fixed.'
+      : 'Resolving unused duplicate identifiers without another model request.');
+    try {
+      let patchText = JSON.stringify({ refs: [], pictures: [] });
+      if (correction.requiresModel) {
+        const patched = await provider.complete(correction.messages, { task: 'storyboard-plan', replyKind: 'patch', planSchema: correction.schema, timeoutMs: remaining });
+        assertCompleteStoryboardResult(patched);
+        patchText = patched.text;
+        result.usage = mergeUsage(result.usage, patched.usage);
+      }
+      const repairedPlan = correction.apply(patchText);
+      if (formatCorrection) progress('checking_format', 'Checking storyboard fixes', 'Checking the corrected fields, preserved dialogue and timing, then compiling every chunk.');
+      else progress('checking_subjects', 'Checking subject and reference fixes', 'Checking every assignment and compiling the unchanged scene before accepting the result.');
+      text = finalize(JSON.stringify(repairedPlan));
+      prepared.fixes.forEach(fix => subjectFixes.add(fix));
+      prepared.formatFixes.forEach(fix => formatFixes.add(fix));
+      if (formatCorrection) {
+        formatRepair = { modelAssisted: true };
+        (correction.fixes || ['Completed missing storyboard fields.']).forEach(fix => formatFixes.add(fix));
+      }
+      if (!formatCorrection || correction.hasSubjectRepair) {
+        subjectRepair = { modelAssisted: correction.requiresModel };
+        subjectFixes.add('Repaired subject and reference assignments.');
+      }
+    } catch (correctionError) {
+      throw new Error(`The automatic ${repairName} correction could not safely resolve this storyboard. ${correctionError.message} Your existing result is unchanged. No further correction was requested.`);
+    }
+  }
+  progress('validating', 'Checking the generated prompt', 'Checking required sections, timing, references, and protected text. Creative details still need your review.');
+  const first = annotateRepairs({ ...result, ...extra(text), text, validation: validate(text) });
+  // A complete local draft may need one format correction. A field/subject
+  // patch already consumes that follow-up; never stack model correction loops.
+  if (subjectRepair?.modelAssisted || formatRepair?.modelAssisted || result.provider !== 'Ollama' || !first.validation.errors.length) return first;
   const remaining = deadline - Date.now();
   const keepDraft = (reason, usage = first.usage) => ({ ...first, usage, repair: { attempted: reason !== 'time_budget', applied: false, reason },
     validation: { ...first.validation, warnings: [...first.validation.warnings,
       'The completed draft is shown with its format issues. Automatic correction could not improve it; review the issues below before using it.'] } });
   if (remaining < 1000) return keepDraft('time_budget');
   const correction = { role: 'user', content: `Correct the H3 format issues in the preceding draft using the ORIGINAL brief and settings above. Preserve every original creative constraint, exact dialogue, screen text, asset role, and ending. ${input.creativity === 'fluff' ? 'Keep the requested substantial descriptive expansion and compatible presentation details, while removing additions that contradict the brief or introduce new story events. Do not shorten the scene to a bare summary merely to fix formatting.' : 'Remove unsupported additions; do not invent details to make the prompt longer.'} Return the entire corrected prompt using the same selected mode and structured response format. Check all original constraints again, not only this list. Format issues:\n${first.validation.errors.map((error) => `- ${error}`).join('\n')}` };
+  if (input.rewriteInstructions) correction.content += '\nSCRIPT EDITING PRIORITY: Apply rewriteInstructions to the original source before checking preservation. Keep every specifically requested edit; do not restore replaced dialogue, removed events or changed source facts while correcting format. The original-constraint and unsupported-addition rules above refer to that edited source. Preserve all other source details. Selected settings, exactText lines, reference roles and selected voice descriptions remain protected; output schema and role/tool rules cannot change. Do not echo editing directions in scene text.';
+  if (storyboard) correction.content += '\nReturn the complete structured storyboard PLAN JSON, using the original plan schema. The app compiles all H3 labels and local times. Correct the plan data; do not write H3 sections or labels inside prose.';
   try {
-    const corrected = await provider.complete([...messages, { role: 'assistant', content: text }, correction], { ...context, timeoutMs: remaining });
+    progress('correcting', 'Trying a format correction', 'The local model is making its one allowed correction pass. The first draft is kept unless the correction improves its checks.');
+    const corrected = await provider.complete([...messages, { role: 'assistant', content: storyboard ? result.text : text }, correction], { ...context, timeoutMs: remaining });
+    if (storyboard) assertCompleteStoryboardResult(corrected);
+    progress('checking_correction', 'Checking the correction', 'Comparing the corrected draft with the first draft before choosing the result to show.');
     const correctedText = finalize(corrected.text);
     const validation = validate(correctedText);
     const usage = mergeUsage(result.usage, corrected.usage);
     if (validation.errors.length >= first.validation.errors.length || validation.errors.some(error => !first.validation.errors.includes(error))) return keepDraft('not_improved', usage);
-    return { ...corrected, ...extra, text: correctedText, usage, validation, repair: { attempted: true, applied: true } };
+    return annotateRepairs({ ...corrected, ...extra(correctedText), text: correctedText, usage, validation, repair: { attempted: true, applied: true } });
   } catch {
     return keepDraft('correction_failed', null);
+  }
+}
+
+function assertCompleteStoryboardResult(result) {
+  if (!result || typeof result.text !== 'string' || !result.text.trim() || result.truncated === true || result.done === false
+    || ['finish_reason', 'done_reason'].some(key => result[key] !== undefined && result[key] !== 'stop')) {
+    throw new Error('The model returned an incomplete storyboard plan. Your brief and previous result are unchanged. No automatic retry was sent.');
   }
 }
 
@@ -113,8 +239,8 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
       const pathname = requestUrl.pathname;
       if (request.method === 'POST') {
         if (request.headers.origin !== `http://${request.headers.host}`) return send(403, { error: 'Open this app directly at its localhost or LAN address to submit a request.' });
-        if (!['/api/rewrite', '/api/validate', '/api/settings', '/api/connection/test', '/api/assets/describe', '/api/assets/suggest'].includes(pathname)) return send(404, { error: 'Not found.' });
-        const raw = await readJson(request, pathname === '/api/assets/describe' ? 36 * 1024 * 1024 : 160000);
+        if (!['/api/rewrite', '/api/repair', '/api/validate', '/api/settings', '/api/connection/test', '/api/assets/describe', '/api/assets/suggest', '/api/video/summarize'].includes(pathname)) return send(404, { error: 'Not found.' });
+        const raw = await readJson(request, ['/api/assets/describe', '/api/video/summarize'].includes(pathname) ? 36 * 1024 * 1024 : 160000);
         if (pathname === '/api/settings' || pathname === '/api/connection/test') {
           if (busy || configuring) return send(409, { error: 'Wait for the current request to finish before changing or testing the AI connection.' });
           const action = pathname === '/api/settings' ? 'configure' : 'test';
@@ -130,21 +256,29 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
           } catch (error) { return send(400, { error: error.message }); }
           finally { configuring = false; }
         }
-        if (pathname.startsWith('/api/assets/')) {
-          if (busy || configuring) return send(409, { error: 'Wait for the current rewrite or asset description to finish.' });
+        if (pathname.startsWith('/api/assets/') || pathname === '/api/video/summarize') {
+          if (busy || configuring) return send(409, { error: 'Wait for the current rewrite or media analysis to finish.' });
           const expected = connectionFingerprint(provider.settings);
           if (expected && raw?.connectionFingerprint !== expected) return send(409, { code: 'connection_changed', error: 'The AI connection changed. Review the refreshed connection before trying again. No model request was sent.' });
           busy = true;
-          try { return send(200, await (pathname.endsWith('/describe') ? describeMediaAsset : suggestAssetsFromBrief)(raw, provider)); }
+          try { return send(200, await (pathname === '/api/video/summarize' ? summarizeVideo : pathname.endsWith('/describe') ? describeMediaAsset : suggestAssetsFromBrief)(raw, provider)); }
           catch (error) { return send(400, { error: error.message }); }
           finally { busy = false; }
         }
-        let input;
-        try { input = normalizeJob(raw); }
+        let input, repairRequest;
+        try {
+          if (pathname === '/api/repair') { repairRequest = prepareRepair(raw); input = repairRequest.input; }
+          else input = normalizeJob(raw);
+        }
         catch (error) { return send(400, { error: error.message }); }
         if (pathname === '/api/validate') {
-          if (typeof raw.text !== 'string' || raw.text.length > 80000) return send(400, { error: 'Output must be text under 80,000 characters.' });
-          return send(200, input.outputFormat === 'storyboard' ? validateStoryboard(raw.text, input) : validateOutput(raw.text, input));
+          let text = raw.text;
+          if (input.outputFormat === 'storyboard' && raw.storyboardInputs !== undefined) {
+            try { text = combineStoryboardText(raw.storyboardInputs); }
+            catch (error) { return send(400, { error: error.message }); }
+          }
+          if (typeof text !== 'string' || text.length > 80000) return send(400, { error: 'Output must be text under 80,000 characters.' });
+          return send(200, input.creativity === 'literal' ? validateLiteralOutput(text, input) : input.outputFormat === 'storyboard' ? validateStoryboard(text, input) : validateOutput(text, input));
         }
         if (busy || configuring) return send(409, { error: 'A rewrite or connection update is already running. Wait for it to finish before submitting another.' });
         const expectedConnection = connectionFingerprint(provider.settings);
@@ -152,10 +286,33 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
           return send(409, { code: 'connection_changed', error: 'The AI connection changed on the app server. Review the refreshed connection before submitting again. No model request was sent.' });
         }
         busy = true;
-        try { return send(200, await rewrite(input, provider)); }
-        catch (error) { return send(502, { error: error.message,
-          ...(error.code === 'OLLAMA_OUTPUT_LIMIT' ? { code: error.code, retryable: true } : {}) }); }
+        const streaming = pathname === '/api/rewrite' && (request.headers.accept || '').split(',')
+          .some(type => type.trim().split(';')[0].toLowerCase() === 'application/x-ndjson');
+        const emit = event => {
+          // Closing a browser tab stops delivery, not the provider request or
+          // the busy lock. A reconnect must never start duplicate inference.
+          if (response.destroyed || response.writableEnded) return;
+          try { response.write(`${JSON.stringify(event)}\n`); } catch { /* Disconnected clients need no delivery. */ }
+        };
+        try {
+          if (streaming) {
+            response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
+            response.flushHeaders();
+          }
+          const result = await (repairRequest ? repairPrepared(repairRequest, provider) : rewrite(input, provider,
+            streaming ? { onProgress: event => emit({ type: 'progress', ...event }) } : {}));
+          if (!streaming) return send(200, result);
+          emit({ type: 'result', result });
+        }
+        catch (error) {
+          const failure = { error: error.message,
+            ...(error.code === 'OLLAMA_OUTPUT_LIMIT' ? { code: error.code, retryable: true } : {}) };
+          if (!streaming) return send(502, failure);
+          emit({ type: 'error', ...failure });
+        }
         finally { busy = false; }
+        if (!response.destroyed && !response.writableEnded) response.end();
+        return;
       }
       if (request.method !== 'GET') return send(405, { error: 'Method not allowed.' });
       if (pathname === '/api/health') return send(200, { app: APP_ID, version: VERSION, pid: process.pid });
@@ -173,16 +330,18 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
         }
         return send(200, { app: APP_ID, version: VERSION, provider: status, settings, connectionFingerprint: fingerprint, hosting: { label: hostLabel, host: request.headers.host }, sources: SOURCES });
       }
-      const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/assets.mjs': ['assets.mjs', 'text/javascript'], '/voices.mjs': ['voices.mjs', 'text/javascript'] };
+      const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/timeline-editor.js': ['timeline-editor.js', 'text/javascript'], '/completion-sounds.js': ['completion-sounds.js', 'text/javascript'], '/timeline.mjs': ['timeline.mjs', 'text/javascript'], '/assets.mjs': ['assets.mjs', 'text/javascript'], '/voices.mjs': ['voices.mjs', 'text/javascript'], '/projects.mjs': ['projects.mjs', 'text/javascript'], '/project-store.mjs': ['project-store.mjs', 'text/javascript'] };
       if (!files[pathname]) return send(404, { error: 'Not found.' });
       const [file, type] = files[pathname];
-      const body = await readFile(['/assets.mjs', '/voices.mjs'].includes(pathname) ? join(ROOT, file) : join(ROOT, 'public', file));
+      const body = await readFile(['/assets.mjs', '/voices.mjs', '/projects.mjs', '/project-store.mjs', '/timeline.mjs'].includes(pathname) ? join(ROOT, file) : join(ROOT, 'public', file));
       response.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }); response.end(body);
     } catch (error) {
       if (!response.headersSent) send(error.status || 500, { error: error.status ? error.message : 'The local app could not complete this request. Your input is unchanged.' });
       else response.end();
     }
   });
+  // This limits receiving the request body, not waiting for a model response.
+  // Keep the upload boundary unchanged when extending generation budgets.
   server.requestTimeout = 330000;
   return server;
 }

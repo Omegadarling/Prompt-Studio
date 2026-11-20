@@ -25,8 +25,34 @@ non_diegetic_music:
 N/A`;
 
 test('input defaults are usable and unknown fields are not propagated', () => {
-  assert.deepEqual(normalizeInput({ ...input, ignored: 'value' }), { ...input, mode: 't2v', duration: 5, referenceNotes: '', creativity: 'faithful', audio: 'natural', music: 'auto', timing: 'cued', exactText: '', characterVoices: [] });
+  assert.deepEqual(normalizeInput({ ...input, ignored: 'value' }), { ...input, mode: 't2v', duration: 5, referenceNotes: '', creativity: 'faithful', audio: 'natural', music: 'auto', timing: 'cued', exactText: '', rewriteInstructions: '', characterVoices: [] });
   assert.equal(normalizeInput({ prompt: ' a\r\nb ' }).prompt, 'a\nb');
+});
+
+test('Literal normalization preserves source whitespace and only normalizes line endings', () => {
+  const prompt = '  A robot waits.\r\n\rIt says "Go."\t \r\n';
+  const raw = { prompt, creativity: 'literal', rewriteInstructions: 'Replace the robot with a fox.',
+    exactText: 'Go.', duration: 12, timing: 'natural', audio: 'silent', music: 'none' };
+  const normalized = normalizeInput(raw);
+  assert.equal(normalized.creativity, 'literal');
+  assert.equal(normalized.prompt, '  A robot waits.\n\nIt says "Go."\t \n');
+  assert.equal(normalized.rewriteInstructions, '');
+  for (const key of ['exactText', 'duration', 'audio', 'music']) assert.equal(normalized[key], raw[key]);
+  assert.equal(normalized.timing, 'cued');
+  assert.equal(raw.timing, 'natural');
+  assert.equal(raw.prompt, prompt);
+  assert.equal(raw.rewriteInstructions, 'Replace the robot with a fox.');
+  for (const creativity of ['faithful', 'enrich', 'fluff']) {
+    const rewritten = normalizeInput({ ...raw, creativity });
+    assert.equal(rewritten.prompt, normalized.prompt.trim());
+    assert.equal(rewritten.rewriteInstructions, raw.rewriteInstructions);
+  }
+});
+
+test('Literal source preservation still rejects empty, malformed and oversized briefs', () => {
+  for (const prompt of ['', ' \r\n\t ', null, 7, [], 'bad\0text', 'x'.repeat(16001)]) {
+    assert.throws(() => normalizeInput({ prompt, creativity: 'literal' }));
+  }
 });
 
 test('input bounds, types and reference requirements fail with readable errors', () => {
@@ -71,7 +97,16 @@ test('a simple base prompt passes and reports metrics without claiming semantic 
   assert.deepEqual(report.errors, []);
   assert.ok(report.wordCount > 20);
   assert.equal(report.charCount, basic.length);
-  assert.match(report.warnings.join(' '), /semantic fidelity/);
+  assert.match(report.reviewNotes.join(' '), /semantic fidelity/);
+  assert.ok(report.warnings.some(warning => /No action time cues/.test(warning)));
+  assert.doesNotMatch(report.warnings.join(' '), /semantic fidelity/);
+});
+
+test('Fluff fidelity is a reminder while its short-description finding remains a warning', () => {
+  const report = validateOutput(basic, { ...input, creativity: 'fluff' });
+  assert.ok(report.warnings.some(warning => /Fluff up produced a short main description/.test(warning)));
+  assert.ok(report.reviewNotes.some(note => /Fluff up adds creative presentation details/.test(note)));
+  assert.ok(!report.warnings.some(warning => /Fluff up adds creative presentation details/.test(warning)));
 });
 
 test('canonical keyframe alignment is added with actual final shot and exact duration', () => {
@@ -144,7 +179,7 @@ test('full reference supports source-only provenance and warns on word recommend
   const report = validateOutput(reference, refInput);
   assert.deepEqual(report.errors, []);
   assert.ok(report.warnings.some((w) => w.includes('350–500')));
-  assert.ok(report.warnings.some((w) => w.includes('actual assets')));
+  assert.ok(report.reviewNotes.some((w) => w.includes('actual assets')));
 });
 
 test('full reference detects invented sources, missing retention, duplicate definitions and bad markers', () => {
@@ -167,7 +202,7 @@ test('full reference accepts input Image1 alias and separately typed audio reten
 });
 
 test('non-string output and empty text produce useful validation reports', () => {
-  assert.deepEqual(validateOutput(null, input), { errors: ['The language model did not return text.'], warnings: [], wordCount: 0, charCount: 0 });
+  assert.deepEqual(validateOutput(null, input), { errors: ['The language model did not return text.'], warnings: [], reviewNotes: [], wordCount: 0, charCount: 0 });
   assert.equal(validateOutput('', input).errors.length, 1);
 });
 

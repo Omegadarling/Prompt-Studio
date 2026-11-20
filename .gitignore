@@ -15,6 +15,7 @@ Start Prompt Studio.cmd
 guides/*.md
 *.env
 settings.json
+*.promptstudio.json
 *.pem
 *.key
 *.pfx

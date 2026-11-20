@@ -67,9 +67,11 @@ test('placement checks detect omitted descriptions, quoted delivery and reused o
 
 test('silent or absent characters do not require invented speech or IDs', () => {
   const silent = checkCharacterVoices('Mira waves.', '', voices, { silent: true });
-  assert.deepEqual(silent.errors, []); assert.match(silent.warnings[0], /inactive/);
+  assert.deepEqual(silent.errors, []); assert.deepEqual(silent.warnings, []); assert.match(silent.reviewNotes[0], /inactive/);
   const idle = checkCharacterVoices('Mira waves while Kai watches.', '', voices);
   assert.deepEqual(idle.errors, []); assert.ok(idle.warnings.some(w => /otherwise leave them silent/.test(w)));
+  assert.ok(idle.reviewNotes.some(note => /selected voice belongs/.test(note)));
+  assert.ok(idle.warnings.every(warning => /no matching named speaker ID/.test(warning)));
 });
 
 const referenceChunk = (speaker = 'S1', withDescription = true) => ({

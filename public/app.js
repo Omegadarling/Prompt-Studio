@@ -1,21 +1,28 @@
 import { numberAssets, serializeAssets, MAX_ASSETS, MAX_ASSET_DESCRIPTION_LENGTH, MAX_REFERENCE_NOTES_LENGTH } from '/assets.mjs';
 import { VOICE_PRESETS, VOICE_GROUPS, MAX_CHARACTER_VOICES, MAX_VOICE_DESCRIPTION_LENGTH, MAX_CHARACTER_NAME_LENGTH } from '/voices.mjs';
+import { PROJECT_FILE_TYPE, PROJECT_SCHEMA_VERSION, MAX_PROJECT_BYTES, parseProject, validateProject } from '/projects.mjs';
+import { listSavedProjects, saveSavedProject, readSavedProject, duplicateSavedProject, deleteSavedProject } from '/project-store.mjs';
+import { createTimelineEditor } from '/timeline-editor.js';
+import { createCompletionSounds } from '/completion-sounds.js';
 
 'use strict';
 
 const $ = (id) => document.getElementById(id);
 const els = Object.fromEntries([
   'rewrite-form', 'input-fields', 'prompt', 'mode', 'duration', 'reference-field',
-  'reference-notes', 'reference-label', 'reference-help', 'creativity', 'audio',
-  'music', 'exact-text', 'drop-area', 'file-input', 'import-button', 'example-button',
+  'reference-notes', 'reference-label', 'reference-help', 'creativity', 'creativity-help', 'audio',
+  'music', 'exact-text', 'rewrite-instructions', 'rewrite-instructions-help', 'drop-area', 'file-input', 'import-button', 'example-button',
   'input-count', 'output', 'output-count', 'generate-button', 'generate-label',
   'generate-arrow', 'generate-spinner', 'copy-button', 'copy-label', 'download-button',
+  'generation-progress', 'generation-progress-title', 'generation-progress-elapsed', 'generation-progress-model',
+  'generation-progress-steps', 'generation-progress-detail', 'generation-progress-wait',
   'validate-button', 'validation-box', 'validation-title', 'validation-icon',
-  'validation-description', 'validation-details', 'connection', 'connection-message',
+  'validation-description', 'validation-details', 'validation-repair-summary', 'connection', 'connection-message',
   'connection-retry', 'version', 'format-badge', 'mode-help', 'feedback', 'error-message',
   'hosting-label', 'connection-settings', 'connection-summary', 'connection-form',
-  'connection-fields', 'connection-kind', 'connection-url-field', 'connection-url',
-  'connection-model', 'connection-models', 'connection-host-help', 'connection-provider-help',
+  'connection-fields', 'connection-kind', 'connection-url-field', 'connection-url', 'connection-url-label',
+  'connection-key-field', 'connection-key', 'connection-key-label', 'connection-key-help',
+  'connection-model', 'connection-model-select', 'connection-model-manual', 'connection-model-label', 'connection-model-manual-label', 'connection-host-help', 'connection-provider-help',
   'connection-model-help', 'connection-test', 'connection-save', 'connection-result',
   'example-label', 'example-confirmation', 'example-cancel',
   'asset-count', 'asset-mode-help', 'asset-new-type', 'asset-add', 'asset-list',
@@ -25,8 +32,27 @@ const els = Object.fromEntries([
   'output-format', 'timing', 'timing-field', 'timing-help', 'storyboard-settings', 'seconds-per-chunk', 'chunk-count', 'duration-field',
   'output-heading', 'storyboard-paste-help', 'paste-seconds-per-chunk', 'paste-chunk-count', 'storyboard-settings-note',
   'storyboard-report-section', 'storyboard-report', 'storyboard-report-status',
+  'shared-continuity-section', 'shared-continuity-output', 'shared-continuity-count',
+  'copy-shared-button', 'copy-shared-label', 'download-shared-button', 'script-output-label',
   'voice-count', 'voice-list', 'voice-add', 'voice-notice',
+  'project-name', 'project-save', 'project-open', 'project-file-input', 'project-status',
+  'project-confirmation', 'project-confirm-message', 'project-replace', 'project-cancel',
+  'project-saved', 'project-save-copy', 'project-export', 'project-import',
+  'project-count', 'project-list-status', 'project-refresh', 'project-duplicate', 'project-delete',
+  'project-delete-confirmation', 'project-delete-message', 'project-delete-confirm', 'project-delete-cancel',
+  'output-script-view', 'output-timeline-view', 'script-view-button', 'timeline-view-button',
+  'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-apply', 'timeline-discard',
+  'completion-sound', 'completion-sound-preview', 'completion-sound-status',
+  'repair-panel', 'repair-guidance', 'repair-guidance-label', 'repair-help', 'repair-edit-toggle', 'repair-button', 'repair-status', 'repair-undo', 'literal-result-help',
+  'video-summary-add', 'video-summary-input', 'video-summary-status', 'video-summary-preview',
+  'video-summary-text', 'video-summary-use', 'video-summary-dismiss',
+  'voice-suggestions', 'voice-suggestions-list', 'voice-suggestions-add', 'voice-suggestions-dismiss', 'voice-suggestions-status',
 ].map((id) => [id, $(id)]));
+
+const completionSounds = createCompletionSounds();
+// Match the local script budget in server.mjs and the local provider adapters.
+// Media analysis and explicit repairs retain their separate request limits.
+const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 
 const modes = {
   t2v: {
@@ -66,9 +92,15 @@ const modes = {
 
 let providerAvailable = false;
 let generating = false;
+let repairing = false;
 let validating = false;
+let lastValidation = null;
+let validationRevision = -1;
+let repairUndo = null;
+let repairEditRequested = false;
 let revision = 0;
 let copyTimer;
+let sharedCopyTimer;
 let dragDepth = 0;
 let pendingExample = null;
 let assets = [];
@@ -79,29 +111,382 @@ const voiceNameInputs = new Map();
 let assetSequence = 0;
 let assetReviewRequired = false;
 let assetBusy = '';
+let pendingVideoSummary = null;
+let suggestedVideoCharacters = [];
 let suggestedAssets = [];
 let suggestionMode = '';
 let suggestionBase = '';
 let previousH3Mode = 't2v';
-let activeOutputFormat = 'h3';
+let activeOutputFormat = els['output-format'].value;
 let resultOutputFormat = null;
+let resultMode = null;
+let resultDuration = null;
+let resultTiming = null;
+let resultCreativity = null;
 let resultStoryboardSettings = null;
 let resultNeedsCheck = false;
 let mediaControls = [];
 const assetMedia = new Map();
 const MAX_PICTURE_BYTES = 10 * 1024 * 1024;
-const MAX_MEDIA_BYTES = 24 * 1024 * 1024;
-const mediaHelp = 'Media analysis uses your selected Ollama computer. Prompt Studio does not save files; add the originals to H3 separately. PNG/JPEG/WebP: up to 10 MiB each. Audio/video: up to 24 MiB and 2 minutes each. Video uses three sampled frames without audio. Audio descriptions use speech transcription; music and sound qualities need your notes.';
+const MAX_AUDIO_BYTES = 24 * 1024 * 1024;
+const mediaHelp = 'Media analysis uses your selected Ollama computer. Save project keeps your reference files in this browser; add the originals to H3 separately. PNG/JPEG/WebP: up to 10 MiB each. Audio: up to 24 MiB and 2 minutes. Video: up to 2 minutes, with no fixed source-file size cap; decoding depends on your browser and device. Video uses three sampled frames without audio. Attached files count toward the 128 MiB saved-project limit. Audio descriptions use speech transcription; music and sound qualities need your notes.';
 const assetReviewChanges = new Set();
 let connectionBusy = '';
+let projectBusy = '';
+let projectDirty = false;
+let pendingProject = null;
+let activeProjectId = null;
+let savedProjectSummaries = [];
+let projectListRevision = 0;
+let projectListLoading = false;
+let pendingProjectDeletion = null;
 let savedConnection = null;
 let savedConnectionFingerprint = null;
 let connectionKind = 'ollama';
+let connectionAddress = '';
+let installedModels = [];
+let modelListLoaded = false;
+let manualModelEntry = false;
 let hostingLabel = 'this computer';
+const providerNames = { ollama: 'Ollama', lmstudio: 'LM Studio', openrouter: 'OpenRouter', openai: 'OpenAI', anthropic: 'Anthropic' };
+const credentialInfo = {};
 const connectionDrafts = {
   ollama: { kind: 'ollama', baseUrl: 'http://127.0.0.1:11434', model: 'qwen3.5:latest' },
+  lmstudio: { kind: 'lmstudio', baseUrl: 'http://127.0.0.1:1234', model: '' },
   openrouter: { kind: 'openrouter', baseUrl: '', model: 'google/gemini-2.5-flash' },
+  openai: { kind: 'openai', baseUrl: '', model: '' },
+  anthropic: { kind: 'anthropic', baseUrl: '', model: '' },
 };
+
+const projectFields = {
+  prompt: 'prompt', rewriteInstructions: 'rewrite-instructions', mode: 'mode', duration: 'duration', outputFormat: 'output-format',
+  timing: 'timing', secondsPerChunk: 'seconds-per-chunk', chunkCount: 'chunk-count',
+  creativity: 'creativity', audio: 'audio', music: 'music', exactText: 'exact-text', assetNewType: 'asset-new-type',
+};
+
+const timelineEditor = createTimelineEditor({
+  document, elements: els,
+  onReveal: target => revealSection(target),
+  getSource: () => els.output.value,
+  getOptions: () => ({
+    outputFormat: hasStoryboardOutput() ? 'storyboard' : 'h3',
+    duration: resultDuration ?? Number(els.duration.value),
+    storyboard: resultStoryboardSettings || getStoryboardSettings(),
+    durationEstimated: !hasStoryboardOutput() && resultDuration === null,
+  }),
+  onApply(text, timelineOptions) {
+    els.output.value = text;
+    resultOutputFormat ??= timelineOptions.outputFormat;
+    resultMode ??= timelineOptions.outputFormat === 'storyboard' ? 'reference' : els.mode.value;
+    if (timelineOptions.outputFormat === 'h3') resultDuration = timelineOptions.duration;
+    else resultStoryboardSettings ??= { ...timelineOptions.storyboard };
+    resultTiming = 'cued';
+    resultCreativity ??= els.creativity.value;
+    markChanged();
+    announce('Timeline changes applied to the script. Checking its format.');
+    Promise.resolve().then(() => validate({ useResultSettings: true, timelineOptions }));
+    completionSounds.play();
+  },
+  onChange() {
+    if (timelineEditor.dirty) {
+      cancelProjectReplacement();
+      projectStatus('Apply or Discard the timeline edits before saving, exporting, opening a project, or generating again.');
+    } else if (projectDirty) projectStatus('Unsaved changes. Save this project to keep them in this browser.');
+    else projectStatus('');
+    updateActions();
+  },
+});
+
+function projectStatus(message, error = false) {
+  els['project-status'].textContent = message;
+  els['project-status'].dataset.state = error ? 'error' : '';
+}
+
+function cancelProjectReplacement() {
+  pendingProject = null;
+  els['project-confirmation'].hidden = true;
+  cancelProjectDeletion();
+}
+
+function cancelProjectDeletion() {
+  pendingProjectDeletion = null;
+  els['project-delete-confirmation'].hidden = true;
+}
+
+function markProjectChanged() {
+  projectDirty = true;
+  cancelProjectReplacement();
+  projectStatus('Unsaved changes. Save this project to keep them in this browser.');
+}
+
+// Capture drafts directly: getInput() deliberately excludes inactive settings/cards.
+function snapshotProject() {
+  return {
+    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.26.0',
+    name: els['project-name'].value.trim() || 'Untitled project',
+    fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
+    previousH3Mode,
+    assets: assets.map(({ id, type, description }) => ({ id, type, description })),
+    characterVoices: characterVoices.map(({ id, name, presetId, description }) => ({ id, name, presetId, description })),
+    review: { required: assetReviewRequired, changes: [...assetReviewChanges] },
+    result: {
+      output: els.output.value, sharedContinuity: els['shared-continuity-output'].value,
+      outputFormat: resultOutputFormat, mode: resultMode, duration: resultDuration, timing: resultTiming, creativity: resultCreativity,
+      storyboardSettings: resultStoryboardSettings ? { ...resultStoryboardSettings } : null,
+      report: els['storyboard-report'].textContent,
+    },
+    media: [],
+    suggestions: { assets: suggestedAssets.map(({ type, description }) => ({ type, description })), mode: suggestionMode, base: suggestionBase },
+  };
+}
+
+async function captureProject() {
+  const project = snapshotProject();
+  const mediaEntries = [...assetMedia.entries()].map(([assetId, media]) => ({
+    assetId, file: media.file, name: media.file.name, mimeType: media.mimeType,
+    lastModified: media.file.lastModified || 0, proposal: media.proposal || '', warnings: media.warnings || '',
+    error: Boolean(media.error), status: media.status || '', edited: Boolean(media.edited),
+  }));
+  const estimatedBytes = new Blob([JSON.stringify(project)]).size + mediaEntries.reduce((size, media) => size + 4 * Math.ceil(media.file.size / 3) + 20000, 0);
+  if (estimatedBytes > MAX_PROJECT_BYTES) throw new Error('This project exceeds 128 MiB with its media. Use smaller reference files before saving.');
+  for (const { file, ...metadata } of mediaEntries) {
+    project.media.push({ ...metadata, data: bytesToBase64(await file.arrayBuffer()) });
+  }
+  return validateProject(project);
+}
+
+function projectIsBusy() { return timelineEditor.dirty || generating || Boolean(assetBusy) || validating || Boolean(projectBusy); }
+
+async function refreshSavedProjects(selectedId) {
+  const request = ++projectListRevision;
+  projectListLoading = true;
+  els['project-list-status'].textContent = 'Loading saved projects…';
+  updateActions();
+  try {
+    const saved = await listSavedProjects();
+    if (request !== projectListRevision) return;
+    const selection = selectedId ?? els['project-saved'].value;
+    savedProjectSummaries = saved;
+    els['project-saved'].replaceChildren();
+    const placeholder = document.createElement('option');
+    placeholder.value = ''; placeholder.textContent = saved.length ? 'Choose a saved project' : 'No saved projects yet';
+    els['project-saved'].append(placeholder);
+    for (const project of saved) {
+      const option = document.createElement('option');
+      option.value = project.id;
+      option.textContent = `${project.name} · ${new Date(project.updatedAt).toLocaleString()}`;
+      option.title = option.textContent;
+      els['project-saved'].append(option);
+    }
+    els['project-saved'].value = saved.some(project => project.id === selection) ? selection : '';
+    els['project-count'].textContent = `${saved.length} saved ${saved.length === 1 ? 'project' : 'projects'}`;
+    els['project-list-status'].textContent = saved.length ? 'All projects saved in this browser at this address. Scroll to see more.' : 'Save a project to start your library in this browser.';
+    if (pendingProjectDeletion && !saved.some(project => project.id === pendingProjectDeletion.id && project.updatedAt === pendingProjectDeletion.updatedAt)) cancelProjectDeletion();
+  } catch (error) {
+    if (request !== projectListRevision) return;
+    els['project-list-status'].textContent = error.message || 'Could not refresh saved projects. Try Refresh again.';
+    throw error;
+  } finally {
+    if (request === projectListRevision) { projectListLoading = false; updateActions(); }
+  }
+}
+
+async function reloadSavedProjects() {
+  if (projectIsBusy() || projectListLoading) return;
+  cancelProjectDeletion();
+  try { await refreshSavedProjects(); } catch { /* The list status explains the error; keep the workspace intact. */ }
+}
+
+async function duplicateSelectedProject() {
+  if (projectIsBusy() || projectListLoading || !els['project-saved'].value) return;
+  const id = els['project-saved'].value;
+  cancelProjectReplacement();
+  projectBusy = 'duplicate'; updateActions();
+  try {
+    const saved = await duplicateSavedProject(id);
+    try { await refreshSavedProjects(saved.id); } catch { /* Duplication already committed. */ }
+    projectStatus(`Duplicated as “${saved.name}”. Select Open project to edit the copy. Your current workspace is unchanged.`);
+    announce(`Saved project duplicated as ${saved.name}.`);
+  } catch (error) { projectStatus(error.message || 'Could not duplicate that saved project. Your workspace was kept.', true); }
+  finally { projectBusy = ''; updateActions(); }
+}
+
+function offerProjectDeletion() {
+  if (projectIsBusy() || projectListLoading) return;
+  const selected = savedProjectSummaries.find(project => project.id === els['project-saved'].value);
+  if (!selected) return;
+  cancelProjectReplacement();
+  pendingProjectDeletion = { ...selected };
+  els['project-delete-message'].textContent = `Delete “${selected.name}” from saved projects? This removes the saved scene and its reference files from this browser. Your open workspace and exported files will stay intact. This cannot be undone.`;
+  els['project-delete-confirmation'].hidden = false;
+  focusSection(els['project-delete-cancel']);
+}
+
+async function confirmProjectDeletion() {
+  if (projectIsBusy() || projectListLoading || !pendingProjectDeletion) return;
+  const selected = pendingProjectDeletion;
+  cancelProjectDeletion();
+  projectBusy = 'delete'; updateActions();
+  try {
+    await deleteSavedProject(selected.id, selected.updatedAt);
+    const wasOpen = activeProjectId === selected.id;
+    if (wasOpen) { activeProjectId = null; projectDirty = true; }
+    try { await refreshSavedProjects(); } catch { /* Deletion already committed. */ }
+    projectStatus(`Deleted “${selected.name}” from saved projects. ${wasOpen ? 'Your open workspace is still here; Save project will create a new saved entry.' : 'Your current workspace is unchanged.'}`);
+    announce(`Saved project ${selected.name} deleted.`);
+  } catch (error) { projectStatus(error.message || 'Could not delete that project. Your workspace was kept.', true); }
+  finally { projectBusy = ''; updateActions(); }
+}
+
+async function localSaveProject(copy = false) {
+  if (timelineEditor.requireDecision()) return;
+  if (projectIsBusy()) return;
+  cancelProjectReplacement();
+  const savedRevision = revision;
+  projectBusy = 'save'; updateActions();
+  try {
+    const project = await captureProject();
+    if (copy && activeProjectId) project.name = `${project.name.slice(0, 113)} (copy)`;
+    const saved = await saveSavedProject(project, copy ? null : activeProjectId);
+    activeProjectId = saved.id;
+    els['project-name'].value = project.name;
+    if (revision === savedRevision) projectDirty = false;
+    // A list refresh failure must not misreport a completed atomic save as failed.
+    try { await refreshSavedProjects(saved.id); } catch { /* Keep the saved record available on the next page load. */ }
+    projectStatus(`Saved “${project.name}” in this browser. ${projectDirty ? 'Newer edits still need saving.' : 'Reopen it from Saved projects whenever you need it.'}`);
+    announce(`Project ${project.name} saved.`);
+  } catch (error) { projectStatus(error.message || 'Could not save the project. Use Export file to keep a copy.', true); }
+  finally { projectBusy = ''; updateActions(); }
+}
+
+async function exportProject() {
+  if (timelineEditor.requireDecision()) return;
+  if (projectIsBusy()) return;
+  projectBusy = 'export'; updateActions();
+  try {
+    const project = await captureProject();
+    const blob = new Blob([JSON.stringify(project)], { type: 'application/json' });
+    if (blob.size > MAX_PROJECT_BYTES) throw new Error('This project file exceeds 128 MiB. Use smaller reference files.');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const filename = project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').replace(/[. ]+$/g, '').slice(0, 100) || 'project';
+    link.download = `${filename}.promptstudio.json`;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    projectStatus(`Export sent to your browser’s downloads: ${link.download}. ${projectDirty ? 'Save project also keeps these changes in the browser library.' : ''}`);
+    announce('Project file exported with your scene, references, voices, and output.');
+  } catch (error) { projectStatus(error.message || 'Could not export this project.', true); }
+  finally { projectBusy = ''; updateActions(); }
+}
+
+function offerProject(project, id = null) {
+  if (projectDirty) {
+    pendingProject = { project, id, revision };
+    els['project-confirm-message'].textContent = `Open “${project.name}” and replace your unsaved workspace? Save or export first if you want to keep these changes.`;
+    els['project-confirmation'].hidden = false;
+    focusSection(els['project-replace']);
+  } else restoreProject(project, id);
+}
+
+async function openProjectFile(file) {
+  if (timelineEditor.requireDecision()) return;
+  if (!file || projectIsBusy()) return;
+  cancelProjectReplacement();
+  const openedRevision = revision;
+  projectBusy = 'open'; updateActions();
+  try {
+    if (file.size > MAX_PROJECT_BYTES) throw new Error('Choose a Prompt Studio project file smaller than 128 MiB.');
+    const project = parseProject(await file.text());
+    if (openedRevision !== revision) throw new Error('The workspace changed while reading. Import the project again when you are ready.');
+    offerProject(project);
+  } catch (error) { projectStatus(error.message || 'Could not open that project. Your workspace was kept.', true); }
+  finally { projectBusy = ''; updateActions(); }
+}
+
+async function openSavedProject() {
+  if (timelineEditor.requireDecision()) return;
+  if (projectIsBusy() || projectListLoading || !els['project-saved'].value) return;
+  cancelProjectReplacement();
+  const openedRevision = revision;
+  const id = els['project-saved'].value;
+  projectBusy = 'open'; updateActions();
+  try {
+    const project = await readSavedProject(id);
+    if (openedRevision !== revision) throw new Error('The workspace changed while reading. Open the saved project again when you are ready.');
+    offerProject(project, id);
+  } catch (error) { projectStatus(error.message || 'Could not open that project. Your workspace was kept.', true); }
+  finally { projectBusy = ''; updateActions(); }
+}
+
+function restoreProject(raw, id = null) {
+  if (timelineEditor.requireDecision()) return;
+  const project = validateProject(raw);
+  // Build every media preview first. A bad file never partially replaces the workspace.
+  const restoredMedia = new Map();
+  try {
+    for (const entry of project.media) {
+      const bytes = Uint8Array.from(atob(entry.data), char => char.charCodeAt(0));
+      const file = new File([bytes], entry.name, { type: entry.mimeType, lastModified: entry.lastModified });
+      const info = mediaType(file);
+      restoredMedia.set(entry.assetId, { ...entry, data: undefined, file, ...info, url: URL.createObjectURL(file) });
+    }
+  } catch (error) {
+    for (const media of restoredMedia.values()) URL.revokeObjectURL(media.url);
+    throw error;
+  }
+  for (const assetId of assetMedia.keys()) discardAssetMedia(assetId);
+  for (const [assetId, media] of restoredMedia) assetMedia.set(assetId, media);
+  clearTimeout(generationProgressTimer);
+  generationProgress = null;
+  els['generation-progress'].hidden = true;
+  for (const [key, elementId] of Object.entries(projectFields)) els[elementId].value = project.fields[key];
+  clearVideoSummary();
+  clearVideoCharacters();
+  els['video-summary-status'].textContent = '';
+  els['project-name'].value = project.name;
+  assets = project.assets;
+  characterVoices = project.characterVoices;
+  assetSequence = 0; voiceSequence = 0;
+  previousH3Mode = project.previousH3Mode;
+  activeOutputFormat = project.fields.outputFormat;
+  assetReviewRequired = project.review.required;
+  assetReviewChanges.clear();
+  for (const change of project.review.changes) assetReviewChanges.add(change);
+  els['asset-review'].hidden = !assetReviewRequired;
+  els['asset-review-message'].textContent = `Asset numbers changed: ${[...assetReviewChanges].join('; ')}. Review mentions in your brief, rewrite instructions, and descriptions before formatting.`;
+  suggestedAssets = project.suggestions.assets;
+  suggestionMode = project.suggestions.mode;
+  suggestionBase = project.suggestions.base;
+  els['asset-suggestions-help'].textContent = 'Saved guesses from the earlier brief. Review their descriptions and numbering before adding them.';
+  resultOutputFormat = project.result.outputFormat;
+  resultMode = project.result.mode;
+  resultDuration = project.result.duration ?? null;
+  resultTiming = project.result.timing ?? null;
+  resultCreativity = project.result.creativity ?? null;
+  els['repair-guidance'].value = '';
+  timelineEditor.reset();
+  resultStoryboardSettings = project.result.storyboardSettings;
+  els.output.value = project.result.output;
+  els['shared-continuity-output'].value = project.result.sharedContinuity;
+  els['storyboard-report'].textContent = project.result.report;
+  els['storyboard-report-section'].hidden = !project.result.report.trim();
+  els['asset-notice'].textContent = ''; els['voice-notice'].textContent = '';
+  clearError(); syncAssetNotes(); renderCharacterVoices(); updateMode(); markChanged();
+  activeProjectId = id;
+  projectDirty = false;
+  els['project-saved'].value = id || '';
+  projectStatus(`Opened “${project.name}”. ${id ? 'Save updates this project; Save a copy starts a variation.' : 'Save project adds it to this browser’s library.'}`);
+  announce(`Project ${project.name} opened. Saved output can be checked again before use.`);
+  focusSection(els.prompt);
+  updateActions();
+}
+
+function nextAssetId() {
+  let id;
+  do { id = `asset-${++assetSequence}`; } while (assets.some(asset => asset.id === id));
+  return id;
+}
 
 function announce(message) { els.feedback.textContent = message; }
 function showError(message) {
@@ -138,7 +523,7 @@ function renderCharacterVoices() {
       markChanged();
       els['voice-notice'].textContent = `${voice.name.trim() || label} voice removed.`;
       const next = characterVoices[Math.min(index, characterVoices.length - 1)];
-      (voiceNameInputs.get(next?.id) || els['voice-add']).focus();
+      focusSection(voiceNameInputs.get(next?.id) || els['voice-add']);
     });
     heading.append(title, remove);
     const fields = document.createElement('div');
@@ -217,13 +602,15 @@ function renderCharacterVoices() {
 }
 
 function addCharacterVoice() {
-  if (generating || characterVoices.length >= MAX_CHARACTER_VOICES) return;
-  const voice = { id: `character-${++voiceSequence}`, name: '', presetId: '', description: '' };
+  if (generating || projectBusy || characterVoices.length >= MAX_CHARACTER_VOICES) return;
+  let id;
+  do { id = `character-${++voiceSequence}`; } while (characterVoices.some(voice => voice.id === id));
+  const voice = { id, name: '', presetId: '', description: '' };
   characterVoices.push(voice);
   renderCharacterVoices();
   markChanged();
   els['voice-notice'].textContent = 'Character added. Match its name to your brief, choose a voice preset, then edit its description as needed.';
-  voiceNameInputs.get(voice.id)?.focus();
+  focusSection(voiceNameInputs.get(voice.id));
 }
 
 function isStoryboard() { return els['output-format'].value === 'storyboard'; }
@@ -234,8 +621,9 @@ function getInput() {
   const mode = storyboard ? 'reference' : els.mode.value;
   return {
     prompt: els.prompt.value,
+    rewriteInstructions: els.creativity.value === 'literal' ? '' : els['rewrite-instructions'].value,
     outputFormat: storyboard ? 'storyboard' : 'h3',
-    timing: storyboard ? 'cued' : els.timing.value || 'cued',
+    timing: storyboard || els.creativity.value === 'literal' ? 'cued' : els.timing.value || 'cued',
     ...(storyboard ? { storyboard: getStoryboardSettings() } : {}),
     mode,
     duration: Number(els.duration.value),
@@ -251,43 +639,107 @@ function getInput() {
 
 function updateActions() {
   const hasOutput = Boolean(els.output.value.trim());
-  const aiBusy = generating || Boolean(assetBusy) || Boolean(connectionBusy);
+  const pendingTimeline = timelineEditor.dirty;
+  const hasShared = Boolean(els['shared-continuity-output'].value.trim());
+  const draftBusy = generating || Boolean(projectBusy);
+  const literalDraft = els.creativity.value === 'literal';
+  const literalResult = (resultCreativity ?? els.creativity.value) === 'literal';
+  const aiBusy = draftBusy || Boolean(assetBusy) || Boolean(connectionBusy);
   const assetAIReady = providerAvailable && savedConnection?.kind === 'ollama';
-  els['generate-button'].disabled = aiBusy || connectionIsDirty() || !providerAvailable || (assetReviewRequired && els.mode.value !== 't2v');
-  els['input-fields'].disabled = generating;
-  els.mode.disabled = generating || isStoryboard();
-  els.timing.disabled = generating || isStoryboard();
-  els.duration.disabled = generating || isStoryboard();
-  els['seconds-per-chunk'].disabled = generating || !isStoryboard();
-  els['chunk-count'].disabled = generating || !isStoryboard();
-  els['example-button'].disabled = generating || Boolean(assetBusy);
-  els['example-cancel'].disabled = generating || Boolean(assetBusy);
-  els['asset-add'].disabled = generating || assets.length >= MAX_ASSETS;
-  els['voice-add'].disabled = generating || characterVoices.length >= MAX_CHARACTER_VOICES;
-  for (const control of voiceControls) control.disabled = generating;
+  els['generate-button'].disabled = pendingTimeline || aiBusy || connectionIsDirty() || !providerAvailable || (assetReviewRequired && els.mode.value !== 't2v');
+  els['input-fields'].disabled = draftBusy;
+  els['rewrite-instructions'].disabled = draftBusy || literalDraft;
+  els['rewrite-instructions-help'].textContent = literalDraft
+    ? 'Script changes are inactive in Verbatim mode. Your instructions stay here for other modes.'
+    : 'Describe changes for the generated version. Your original script stays unchanged. Exact text and scene settings still apply.';
+  els['creativity-help'].textContent = literalDraft
+    ? 'Verbatim keeps your scene wording unchanged. AI plans H3 fields and timed chunks; the app copies your source into that structure. Missing times are estimates, and source times stay protected. Script-change instructions are inactive.'
+    : 'Fluff up expands your idea first, then formats it for H3. It uses two AI passes when you format, adding rich visual detail, atmosphere, and camera wording. It follows your script changes above and preserves everything else, without adding unrequested plot, characters, or dialogue.';
+  els.mode.disabled = draftBusy || isStoryboard();
+  els.timing.disabled = draftBusy || isStoryboard() || literalDraft;
+  els.duration.disabled = draftBusy || isStoryboard();
+  els['seconds-per-chunk'].disabled = draftBusy || !isStoryboard();
+  els['chunk-count'].disabled = draftBusy || !isStoryboard();
+  els['example-button'].disabled = draftBusy || Boolean(assetBusy);
+  els['example-cancel'].disabled = draftBusy || Boolean(assetBusy);
+  els['asset-add'].disabled = draftBusy || assets.length >= MAX_ASSETS;
+  els['voice-add'].disabled = draftBusy || characterVoices.length >= MAX_CHARACTER_VOICES;
+  for (const control of voiceControls) control.disabled = draftBusy;
   els['asset-files-add'].disabled = aiBusy || connectionIsDirty() || !assetAIReady || assets.length >= MAX_ASSETS;
   els['asset-suggest'].disabled = aiBusy || connectionIsDirty() || !assetAIReady || !els.prompt.value.trim() || assets.length >= MAX_ASSETS;
   els['asset-suggest'].textContent = assetBusy === 'suggest' ? 'Suggesting assets…' : 'Suggest from brief';
   els['asset-files-add'].textContent = assetBusy === 'describe' ? 'Describing files…' : 'Add assets from files';
+  els['video-summary-add'].disabled = pendingTimeline || aiBusy || validating || connectionIsDirty() || !assetAIReady;
+  els['video-summary-add'].textContent = assetBusy === 'summarize' ? 'Summarizing video…' : 'Summarize video';
+  els['video-summary-add'].title = assetAIReady ? '' : 'Choose an available Ollama vision model in AI connection.';
+  els['video-summary-use'].disabled = pendingTimeline || aiBusy || validating || !pendingVideoSummary;
+  els['video-summary-dismiss'].disabled = aiBusy;
+  els['voice-suggestions-add'].disabled = pendingTimeline || aiBusy || validating || !suggestedVideoCharacters.length;
+  els['voice-suggestions-dismiss'].disabled = aiBusy;
   for (const control of mediaControls) control.disabled = aiBusy || (!control.dataset.localAction && (connectionIsDirty() || !assetAIReady));
-  els['asset-suggestions-apply'].disabled = generating || Boolean(assetBusy) || suggestionMode !== els.mode.value || suggestionBase !== assetSlotSnapshot();
+  els['asset-suggestions-apply'].disabled = draftBusy || Boolean(assetBusy) || suggestionMode !== els.mode.value || suggestionBase !== assetSlotSnapshot();
+  els['asset-suggestions-dismiss'].disabled = draftBusy;
   els['asset-suggestions-status'].textContent = !suggestedAssets.length ? '' : suggestionBase !== assetSlotSnapshot()
     ? 'Your asset order or types changed. Suggest from brief again to preserve the new numbering.'
     : suggestionMode !== els.mode.value ? 'Return to the mode used for these suggestions before adding them.' : '';
-  els['copy-button'].disabled = generating || !hasOutput;
-  els['download-button'].disabled = generating || !hasOutput;
-  els['validate-button'].disabled = generating || validating || !hasOutput;
-  els.output.readOnly = generating;
+  els['copy-button'].disabled = pendingTimeline || generating || !hasOutput;
+  els['download-button'].disabled = pendingTimeline || generating || !hasOutput;
+  els['copy-shared-button'].disabled = generating || !hasShared;
+  els['download-shared-button'].disabled = generating || !hasShared;
+  els['validate-button'].disabled = pendingTimeline || draftBusy || Boolean(assetBusy) || validating || !hasOutput;
+  els.output.readOnly = draftBusy || timelineEditor.isOpen;
+  els['shared-continuity-output'].readOnly = draftBusy;
+  const projectBlocked = pendingTimeline || draftBusy || Boolean(assetBusy) || validating;
+  els['project-save'].disabled = projectBlocked;
+  els['project-save-copy'].disabled = projectBlocked;
+  els['project-export'].disabled = projectBlocked;
+  els['project-import'].disabled = projectBlocked;
+  els['project-open'].disabled = projectBlocked || projectListLoading || !els['project-saved'].value;
+  els['project-duplicate'].disabled = projectBlocked || projectListLoading || !els['project-saved'].value;
+  els['project-delete'].disabled = projectBlocked || projectListLoading || !els['project-saved'].value;
+  els['project-delete-confirm'].disabled = projectBlocked || projectListLoading;
+  els['project-refresh'].disabled = projectBlocked || projectListLoading;
+  els['project-refresh'].textContent = projectListLoading ? 'Refreshing…' : 'Refresh';
+  els['project-duplicate'].textContent = projectBusy === 'duplicate' ? 'Duplicating…' : 'Duplicate';
+  els['project-delete'].textContent = projectBusy === 'delete' ? 'Deleting…' : 'Delete';
+  els['project-saved'].disabled = projectBlocked;
+  els['project-replace'].disabled = projectBlocked;
+  els['project-name'].disabled = draftBusy;
+  els['project-save'].textContent = projectBusy === 'save' ? 'Saving project…' : 'Save project';
+  els['project-export'].textContent = projectBusy === 'export' ? 'Exporting…' : 'Export file';
+  els['project-open'].textContent = projectBusy === 'open' ? 'Opening project…' : 'Open project';
   els['connection-retry'].disabled = aiBusy;
   els['connection-fields'].disabled = aiBusy;
-  els['connection-test'].textContent = connectionBusy === 'test' ? 'Testing…' : 'Test connection';
+  els['connection-test'].textContent = els['connection-kind'].value !== 'openrouter'
+    ? connectionBusy === 'test' ? 'Loading models…' : 'Refresh models'
+    : connectionBusy === 'test' ? 'Testing…' : 'Test connection';
   els['connection-save'].textContent = connectionBusy === 'save' ? 'Saving…' : 'Save connection';
   els['connection-form'].setAttribute('aria-busy', String(Boolean(connectionBusy)));
-  els['generate-label'].textContent = generating ? 'Shaping your prompt…' : isStoryboard() ? 'Build storyboard script' : 'Format for H3';
-  els['generate-arrow'].toggleAttribute('hidden', generating);
-  els['generate-spinner'].hidden = !generating;
+  els['generate-label'].textContent = generating && !repairing ? (literalDraft ? 'Splitting and timing…' : 'Shaping your prompt…') : isStoryboard() ? 'Build storyboard script' : 'Format for H3';
+  els['generate-arrow'].toggleAttribute('hidden', generating && !repairing);
+  els['generate-spinner'].hidden = !generating || repairing;
   els['validate-button'].textContent = validating ? 'Checking…' : 'Check format';
   els['rewrite-form'].setAttribute('aria-busy', String(generating));
+  timelineEditor.setBusy(draftBusy || Boolean(assetBusy) || validating, hasOutput && !literalResult);
+  els['timeline-view-button'].title = literalResult ? 'Timeline editing is disabled for Verbatim output to preserve source wording and order.' : '';
+  const hasIssues = Boolean(lastValidation?.errors.length || lastValidation?.warnings.length);
+  const currentCheck = validationRevision === revision && !resultNeedsCheck;
+  const hasEditRequest = repairEditRequested && Boolean(els['repair-guidance'].value.trim());
+  els['literal-result-help'].hidden = !hasOutput || !literalResult;
+  els['repair-panel'].hidden = literalResult || !hasOutput || (!hasIssues && !repairEditRequested && !repairUndo && !els['repair-status'].textContent);
+  els['repair-edit-toggle'].hidden = literalResult || !hasOutput || !currentCheck || hasIssues || repairEditRequested;
+  els['repair-edit-toggle'].disabled = pendingTimeline || aiBusy || validating;
+  els['repair-edit-toggle'].setAttribute('aria-expanded', String(repairEditRequested));
+  els['repair-button'].disabled = literalResult || !(hasIssues || hasEditRequest) || !currentCheck || pendingTimeline || aiBusy || validating || connectionIsDirty() || !providerAvailable || (assetReviewRequired && (resultMode || els.mode.value) !== 't2v');
+  els['repair-button'].textContent = repairing ? (hasIssues ? 'Fixing issues…' : 'Applying edit…') : hasIssues ? 'Fix issues with AI' : 'Apply requested edit';
+  els['repair-guidance-label'].textContent = hasIssues ? 'Guidance for the fix (optional)' : 'What would you like to adjust?';
+  els['repair-help'].textContent = hasIssues
+    ? 'AI will revise the current result using the detected issues and your guidance. Your brief and scene settings stay in place. Review reminders do not require a fix.'
+    : 'Describe a specific adjustment to request an AI edit. Your brief and scene settings stay in place. Review reminders alone do not need an AI fix.';
+  els['repair-guidance'].disabled = draftBusy || literalResult;
+  els['repair-undo'].hidden = !repairUndo;
+  els['repair-undo'].disabled = pendingTimeline || aiBusy || validating;
+  els['repair-panel'].setAttribute('aria-busy', String(repairing));
 }
 
 function updateCounts() {
@@ -295,20 +747,30 @@ function updateCounts() {
   const text = els.output.value.trim();
   const words = text ? text.split(/\s+/u).length : 0;
   els['output-count'].textContent = `${words.toLocaleString()} words · ${els.output.value.length.toLocaleString()} characters`;
+  els['shared-continuity-count'].textContent = `${els['shared-continuity-output'].value.length.toLocaleString()} characters`;
   updateActions();
 }
 
 function markChanged() {
+  markProjectChanged();
   cancelExampleReplacement();
   revision += 1;
+  lastValidation = null;
+  validationRevision = -1;
+  repairUndo = null;
+  repairEditRequested = false;
+  els['repair-status'].textContent = '';
+  clearRepairSummary();
   clearTimeout(copyTimer);
-  els['copy-label'].textContent = 'Copy prompt';
+  clearTimeout(sharedCopyTimer);
+  els['copy-label'].textContent = hasStoryboardOutput() ? 'Copy script' : 'Copy prompt';
+  els['copy-shared-label'].textContent = 'Copy shared continuity';
   if (els.output.value.trim()) {
     resultNeedsCheck = true;
     els['validation-box'].dataset.state = 'warning';
     els['validation-title'].textContent = 'Changes need a check';
     els['validation-icon'].textContent = '○';
-    els['validation-description'].textContent = 'The brief, settings, or result changed. Check the result against your current settings.';
+    els['validation-description'].textContent = 'The brief, settings, or result changed. Check the displayed result before fixing issues with AI.';
     els['validation-details'].replaceChildren();
   } else {
     els['validation-box'].dataset.state = 'empty';
@@ -336,31 +798,42 @@ function updateMode() {
   updateStoryboardPresentation();
 }
 
+function hasStoryboardOutput() {
+  return resultOutputFormat ? resultOutputFormat === 'storyboard' : isStoryboard();
+}
+
 function updateStoryboardPresentation() {
   const storyboard = isStoryboard();
+  const displayedStoryboard = hasStoryboardOutput();
   els['storyboard-settings'].hidden = !storyboard;
   els['duration-field'].hidden = storyboard;
   els['timing-field'].hidden = storyboard;
-  els['output-heading'].textContent = storyboard ? 'Your storyboard script' : 'Your H3 prompt';
-  els.output.setAttribute('aria-label', storyboard ? 'Editable Storyboard Director script' : 'Editable H3 prompt');
-  els['timing-help'].textContent = storyboard
-    ? 'Storyboards always use local event-time cues. Review and edit them; generated video timing is not guaranteed.'
+  els['output-heading'].textContent = displayedStoryboard ? 'Your storyboard inputs' : 'Your H3 prompt';
+  els.output.setAttribute('aria-label', displayedStoryboard ? 'Editable Storyboard Director script' : 'Editable H3 prompt');
+  els['shared-continuity-section'].hidden = !displayedStoryboard;
+  els['script-output-label'].hidden = !displayedStoryboard;
+  if (els['copy-label'].textContent !== 'Copied') els['copy-label'].textContent = displayedStoryboard ? 'Copy script' : 'Copy prompt';
+  els['download-button'].setAttribute('aria-label', displayedStoryboard ? 'Download script as a text file' : 'Download prompt as a text file');
+  els['timing-help'].textContent = els.creativity.value === 'literal'
+    ? 'Verbatim always adds timing ranges. Missing times are estimates; source times stay protected. Your timing preference is kept for other creative modes.'
+    : storyboard
+    ? 'Write time cues using the whole video’s clock. The app places events into chunks and converts them to local seconds automatically. Untimed actions receive estimates for you to review.'
     : els.timing.value === 'natural'
       ? 'Follow natural scene progression without adding event-time cues. Any timing already in your brief stays part of the request.'
-      : 'Estimated event cues are editable. Their timing guides H3; final video adherence is not guaranteed.';
-  const generatedStoryboard = resultOutputFormat === 'storyboard' && resultStoryboardSettings && els.output.value.trim();
-  els['storyboard-paste-help'].hidden = !storyboard && !generatedStoryboard;
+      : 'Requests estimated seconds for every untimed action while preserving your supplied times. Review the result for missing cues and adjust the estimates.';
+  const generatedStoryboard = resultOutputFormat === 'storyboard' && resultStoryboardSettings;
+  els['storyboard-paste-help'].hidden = !displayedStoryboard;
   const settings = generatedStoryboard ? resultStoryboardSettings : getStoryboardSettings();
   els['paste-seconds-per-chunk'].textContent = String(settings.secondsPerChunk);
   els['paste-chunk-count'].textContent = String(settings.chunkCount);
   els['storyboard-settings-note'].textContent = generatedStoryboard
-    ? resultNeedsCheck ? 'These values belong to the last generated script. Your draft or settings changed; generate again to use the updated settings.' : 'Use these values with the generated script above.'
+    ? resultNeedsCheck ? 'These values belong to the last generated script. Your draft or settings changed; generate again to use the updated settings.' : 'Use these values with the generated storyboard inputs.'
     : 'These are your current settings. Generate a storyboard script before pasting it into the workflow.';
   els['storyboard-report-status'].textContent = resultNeedsCheck ? 'This report describes the last generated script. Your draft, settings, or output changed; check or generate again.' : 'Timeline and workflow details for the generated script.';
 }
 
 function changeOutputFormat() {
-  if (generating) return;
+  if (generating || projectBusy) return;
   const next = isStoryboard() ? 'storyboard' : 'h3';
   if (next === 'storyboard' && activeOutputFormat !== 'storyboard') previousH3Mode = els.mode.value;
   if (next === 'h3' && activeOutputFormat === 'storyboard') els.mode.value = previousH3Mode;
@@ -412,13 +885,13 @@ function assetTextMentions(text, label) {
 
 function flagAssetRenumbering(before, after) {
   const next = new Map(numberAssets(after).map((asset) => [asset.id, asset.label]));
-  const text = [els.prompt.value, els['exact-text'].value, ...after.map((asset) => asset.description)].join('\n');
+  const text = [els.prompt.value, els['rewrite-instructions'].value, els['exact-text'].value, ...after.map((asset) => asset.description)].join('\n');
   const changes = numberAssets(before).filter((asset) => next.get(asset.id) !== asset.label);
   if (!changes.some((asset) => assetTextMentions(text, asset.label))) return;
   for (const asset of changes) assetReviewChanges.add(`${asset.label} → ${next.get(asset.id) || 'removed'}`);
   assetReviewRequired = true;
   els['asset-review'].hidden = false;
-  els['asset-review-message'].textContent = `Asset numbers changed: ${[...assetReviewChanges].join('; ')}. Review mentions in your brief and asset descriptions before formatting. Your wording, protected text, and previous result have not been changed.`;
+  els['asset-review-message'].textContent = `Asset numbers changed: ${[...assetReviewChanges].join('; ')}. Review mentions in your brief, rewrite instructions, and asset descriptions before formatting. Your wording, protected text, and previous result have not been changed.`;
 }
 
 function applyAssetChange(next, notice, focusId, control = 'description') {
@@ -449,7 +922,7 @@ function removeAsset(id) {
   discardAssetMedia(id);
   const next = assets.filter((asset) => asset.id !== id);
   applyAssetChange(next, `${label} removed. Remaining assets have been renumbered.`, next[Math.min(index, next.length - 1)]?.id);
-  if (!next.length) els['asset-add'].focus();
+  if (!next.length) focusSection(els['asset-add']);
 }
 
 function renderAssets(focusId, focusControl = 'description') {
@@ -547,7 +1020,8 @@ function renderAssets(focusId, focusControl = 'description') {
     else if (!focusId && focusedId === description.id) focusTarget = description;
   }
   if (focusTarget) {
-    focusTarget.focus({ preventScroll: !focusId });
+    if (focusId) focusSection(focusTarget);
+    else focusTarget.focus({ preventScroll: true });
     if (!focusId && selection && focusTarget.setSelectionRange) focusTarget.setSelectionRange(...selection);
   }
   updateActions();
@@ -587,9 +1061,11 @@ function mediaType(file) {
   const kind = mime.startsWith('image/') ? 'picture' : mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : known[extension]?.[0];
   if (!kind) throw new Error(`${file.name}: choose a picture, audio, or video file.`);
   if (kind === 'picture' && !['image/png', 'image/jpeg', 'image/webp'].includes(mime || known[extension]?.[1])) throw new Error(`${file.name}: use a PNG, JPEG, or WebP picture.`);
-  const limit = kind === 'picture' ? MAX_PICTURE_BYTES : MAX_MEDIA_BYTES;
+  // Videos stay in a browser blob URL; only bounded sampled JPEG frames go to
+  // the model. Source bytes do not determine the inference payload size.
+  const limit = kind === 'picture' ? MAX_PICTURE_BYTES : kind === 'audio' ? MAX_AUDIO_BYTES : Infinity;
   if (!file.size) throw new Error(`${file.name}: this file is empty.`);
-  if (file.size > limit) throw new Error(`${file.name}: keep ${kind === 'picture' ? 'pictures under 10 MiB' : 'audio/video under 24 MiB'} per file.`);
+  if (file.size > limit) throw new Error(`${file.name}: keep ${kind === 'picture' ? 'pictures under 10 MiB' : 'audio under 24 MiB'} per file.`);
   return { type: kind, mimeType: mime || known[extension]?.[1] };
 }
 
@@ -661,7 +1137,7 @@ async function prepareAudio(media) {
   finally { if (context) await context.close().catch(() => {}); audio.removeAttribute('src'); audio.load(); }
 }
 
-async function prepareMedia(media) {
+async function prepareMedia(media, videoFrameCount = 3) {
   if (media.type === 'audio') return prepareAudio(media);
   if (media.type === 'picture') {
     let picture;
@@ -680,12 +1156,126 @@ async function prepareMedia(media) {
     if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) throw new Error('The video duration could not be read. Try another file or describe it manually.');
     if (durationSeconds > 120) throw new Error('Use a video of two minutes or less, or describe this reference manually.');
     const frames = [];
-    for (const time of [0, durationSeconds / 2, durationSeconds - Math.min(0.1, durationSeconds * 0.05)]) {
+    const lastTime = durationSeconds - Math.min(0.1, durationSeconds * 0.05);
+    const times = videoFrameCount === 3 ? [0, durationSeconds / 2, lastTime]
+      : Array.from({ length: videoFrameCount }, (_, index) => lastTime * index / (videoFrameCount - 1));
+    for (const time of times) {
       if (Math.abs(video.currentTime - time) > 0.001) await mediaEvent(video, 'seeked', () => { video.currentTime = time; });
       frames.push({ ...sampleImage(video, video.videoWidth, video.videoHeight), timestampSeconds: Number(time.toFixed(3)) });
     }
     return { type: 'video', name: media.file.name, mimeType: media.mimeType, frames, durationSeconds };
   } finally { video.removeAttribute('src'); video.load(); }
+}
+
+function clearVideoSummary() {
+  pendingVideoSummary = null;
+  els['video-summary-preview'].hidden = true;
+  els['video-summary-text'].textContent = '';
+}
+
+function clearVideoCharacters() {
+  suggestedVideoCharacters = [];
+  els['voice-suggestions'].hidden = true;
+  els['voice-suggestions-list'].textContent = '';
+  els['voice-suggestions-status'].textContent = '';
+}
+
+function showVideoCharacters(characters) {
+  suggestedVideoCharacters = characters;
+  els['voice-suggestions'].hidden = !characters.length;
+  els['voice-suggestions-list'].textContent = characters.map(character => character.name).join(' · ');
+  els['voice-suggestions-status'].textContent = '';
+  if (characters.length) revealSection(els['voice-suggestions']);
+}
+
+function addSuggestedVideoCharacters() {
+  if (generating || projectBusy || assetBusy || connectionBusy || validating || timelineEditor.requireDecision()) return;
+  const existing = new Set(characterVoices.map(voice => voice.name.trim().toLowerCase()));
+  const additions = suggestedVideoCharacters.filter(character => {
+    const key = character.name.trim().toLowerCase();
+    if (existing.has(key)) return false;
+    existing.add(key); return true;
+  });
+  if (!additions.length) {
+    els['voice-suggestions-status'].textContent = 'These character names are already in your list.';
+    return;
+  }
+  if (characterVoices.length + additions.length > MAX_CHARACTER_VOICES) {
+    els['voice-suggestions-status'].textContent = `There is room for ${MAX_CHARACTER_VOICES - characterVoices.length} more characters. Remove unused rows or add the names you want manually.`;
+    return;
+  }
+  for (const character of additions) {
+    let id;
+    do { id = `character-${++voiceSequence}`; } while (characterVoices.some(voice => voice.id === id));
+    characterVoices.push({ id, name: character.name, presetId: '', description: '' });
+  }
+  clearVideoCharacters(); renderCharacterVoices(); markChanged();
+  els['voice-notice'].textContent = `${additions.length} suggested ${additions.length === 1 ? 'character added' : 'characters added'}. Choose a voice for each, or remove any that should not speak. Audio was not analyzed.`;
+  announce(els['voice-notice'].textContent);
+}
+
+function useVideoSummary() {
+  if (!pendingVideoSummary || generating || projectBusy || assetBusy || connectionBusy || validating || timelineEditor.requireDecision()) return;
+  const { summary, coverage } = pendingVideoSummary;
+  els.prompt.value = summary;
+  clearVideoSummary();
+  markChanged();
+  els['video-summary-status'].textContent = `Summary added to your brief. Review and edit it before formatting. ${coverage}`;
+  announce('Video summary added to What happens in your video.');
+  focusSection(els.prompt);
+}
+
+async function summarizeVideoFile(file) {
+  if (!file || generating || projectBusy || assetBusy || connectionBusy || validating || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama' || timelineEditor.requireDecision()) return;
+  clearError();
+  let media;
+  try {
+    const info = mediaType(file);
+    if (info.type !== 'video') throw new Error('Choose a video file such as MP4, MOV, or WebM.');
+    media = { file, ...info, url: URL.createObjectURL(file) };
+  } catch (error) { els['video-summary-status'].textContent = error.message; showError(error.message); return; }
+  const startedRevision = revision;
+  const startedPrompt = els.prompt.value;
+  const fingerprint = savedConnectionFingerprint;
+  clearVideoSummary();
+  clearVideoCharacters();
+  cancelExampleReplacement();
+  assetBusy = 'summarize'; updateActions();
+  els['video-summary-status'].textContent = `Reading ${file.name} and sampling frames…`;
+  let refreshConnection = false;
+  try {
+    const { frames, durationSeconds } = await prepareMedia(media, 6);
+    els['video-summary-status'].textContent = 'Writing a short summary from six frames across the video. This can take up to five minutes.';
+    const result = await requestJson('/api/video/summarize', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ video: { type: 'video', frames, durationSeconds }, connectionFingerprint: fingerprint }),
+    });
+    if (typeof result.summary !== 'string' || !result.summary.trim() || result.summary.length > 3000 || result.summary.includes('\u0000')) throw new Error('No usable video summary was returned. Try again or describe the video yourself.');
+    const characters = result.characters ?? [];
+    if (!Array.isArray(characters) || characters.length > MAX_CHARACTER_VOICES || characters.some(character => !character || typeof character.name !== 'string' || !character.name.trim() || character.name.length > MAX_CHARACTER_NAME_LENGTH || /[\u0000-\u001f]/.test(character.name))) throw new Error('The video returned invalid character suggestions. Try again.');
+    showVideoCharacters(characters.map(({ name }) => ({ name: name.trim() })));
+    const coverage = `Based on six sampled frames; brief actions between samples may be missed. Audio and dialogue were not analyzed. ${warningText(result.warnings)}`.trim();
+    pendingVideoSummary = { summary: result.summary.trim(), coverage };
+    if (!startedPrompt.trim() && !els.prompt.value.trim() && revision === startedRevision) {
+      // Release the request lock only after the full reply has been validated.
+      assetBusy = '';
+      useVideoSummary();
+    } else {
+      els['video-summary-text'].textContent = pendingVideoSummary.summary;
+      els['video-summary-preview'].hidden = false;
+      revealSection(els['video-summary-preview']);
+      els['video-summary-status'].textContent = `Summary ready. Your current brief was kept. Review the summary below before replacing it. ${coverage}`;
+      announce('Video summary ready to review. Your current brief was kept.');
+    }
+  } catch (error) {
+    els['video-summary-status'].textContent = `${error.message} Your brief and result were kept.`;
+    showError(error.message);
+    refreshConnection = error.code === 'connection_changed';
+  } finally {
+    URL.revokeObjectURL(media.url);
+    assetBusy = ''; updateActions();
+    if (refreshConnection) await loadStatus();
+  }
 }
 
 function renderAssetMedia(asset) {
@@ -747,7 +1337,7 @@ function renderAssetMedia(asset) {
     keep.dataset.localAction = 'true';
     keep.addEventListener('click', () => {
       if (generating || assetBusy || assetMedia.get(asset.id) !== media) return;
-      media.proposal = ''; media.status = 'Your description was kept.'; renderAssets(asset.id);
+      media.proposal = ''; media.status = 'Your description was kept.'; renderAssets(asset.id); markProjectChanged();
     });
     mediaControls.push(apply, keep);
     proposal.append(text, apply, keep); section.append(proposal);
@@ -761,7 +1351,7 @@ function renderAssetMedia(asset) {
 }
 
 async function importAssetFiles(files, targetId) {
-  if (generating || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
+  if (generating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
   clearError();
   cancelExampleReplacement();
   const context = { prompt: els.prompt.value, mode: els.mode.value, connectionFingerprint: savedConnectionFingerprint };
@@ -774,7 +1364,7 @@ async function importAssetFiles(files, targetId) {
       let asset = targetId ? next.find((item) => item.id === targetId) : null;
       if (targetId && (!asset || asset.type !== info.type)) throw new Error(`${file.name}: choose a file matching this card’s type, or change the card type first.`);
       if (!targetId && next.length >= MAX_ASSETS) throw new Error(`You can add up to ${MAX_ASSETS} assets. ${file.name} was not added.`);
-      if (!asset) { asset = { id: `asset-${++assetSequence}`, type: info.type, description: '' }; next.push(asset); }
+      if (!asset) { asset = { id: nextAssetId(), type: info.type, description: '' }; next.push(asset); }
       discardAssetMedia(asset.id);
       const media = { file, ...info, url: URL.createObjectURL(file), status: 'Waiting to describe this file…', proposal: '', error: false, edited: false };
       assetMedia.set(asset.id, media);
@@ -846,10 +1436,10 @@ function renderSuggestions() {
 function assetSlotSnapshot() { return JSON.stringify(assets.map(({ id, type }) => [id, type])); }
 
 function applySuggestions() {
-  if (generating || assetBusy || suggestionMode !== els.mode.value) return;
+  if (generating || projectBusy || assetBusy || suggestionMode !== els.mode.value) return;
   if (suggestionBase !== assetSlotSnapshot()) { showError('Your asset order or types changed. Suggest from brief again to keep the new numbering correct.'); return; }
   if (assets.length + suggestedAssets.length > MAX_ASSETS) { showError(`These suggestions exceed the ${MAX_ASSETS}-asset limit. Narrow the brief and suggest again.`); return; }
-  const added = suggestedAssets.map((asset) => ({ ...asset, id: `asset-${++assetSequence}` }));
+  const added = suggestedAssets.map((asset) => ({ ...asset, id: nextAssetId() }));
   if (serializeAssets([...assets, ...added]).length > MAX_REFERENCE_NOTES_LENGTH) { showError('These suggestions exceed the combined description limit. Shorten existing descriptions or narrow the brief and suggest again.'); return; }
   suggestedAssets = [];
   applyAssetChange([...assets, ...added], 'Added guesses from your brief. Review them against the references you plan to use.', added[0]?.id);
@@ -857,8 +1447,8 @@ function applySuggestions() {
 }
 
 async function suggestAssets() {
-  if (generating || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
-  if (!els.prompt.value.trim()) { showError('Add a video brief before suggesting assets.'); els.prompt.focus(); return; }
+  if (generating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
+  if (!els.prompt.value.trim()) { showError('Add a video brief before suggesting assets.'); focusSection(els.prompt); return; }
   const snapshot = JSON.stringify([els.prompt.value, els.mode.value, assets]);
   const slots = assetSlotSnapshot();
   const initiallyEmpty = !assets.length;
@@ -869,6 +1459,7 @@ async function suggestAssets() {
     const result = await requestJson('/api/assets/suggest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
     if (!Array.isArray(result.assets) || result.assets.length > MAX_ASSETS || result.assets.some((asset) => !['picture', 'audio', 'video'].includes(asset.type) || typeof asset.description !== 'string' || asset.description.length > MAX_ASSET_DESCRIPTION_LENGTH)) throw new Error('No usable asset suggestions were returned. Your existing cards were kept.');
     suggestedAssets = result.assets.map(({ type, description }) => ({ type, description: description.trim() }));
+    markProjectChanged();
     suggestionMode = input.mode;
     suggestionBase = slots;
     const unchanged = snapshot === JSON.stringify([els.prompt.value, els.mode.value, assets]);
@@ -876,6 +1467,7 @@ async function suggestAssets() {
     assetBusy = '';
     if (initiallyEmpty && unchanged && suggestedAssets.length) applySuggestions();
     else renderSuggestions();
+    if (result.assets.length) revealSection(els['asset-notice']);
     const message = result.assets.length ? 'Asset guesses are ready. Review descriptions, numbering, and intended roles.' : 'No additional reference assets were suggested. You can add cards or files yourself.';
     els['asset-notice'].textContent = `${message} ${warningText(result.warnings)}`.trim();
   } catch (error) {
@@ -886,11 +1478,62 @@ async function suggestAssets() {
   }
 }
 
-async function requestJson(path, options = {}, timeout = 310000) {
+// NDJSON is opt-in on the existing rewrite request. A JSON response from an
+// older server is still accepted; never resend an inference request to fall back.
+async function readGenerationStream(response, onProgress) {
+  if (!response.body?.getReader) throw new Error('Live generation updates are unavailable. Your previous result is unchanged.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let received = 0;
+  const consume = line => {
+    let event;
+    try { event = JSON.parse(line); }
+    catch { throw new Error('The app returned an unreadable generation update. Your previous result is unchanged.'); }
+    if (event?.type === 'error') throw Object.assign(new Error(event.error || 'Generation failed. Your previous result is unchanged.'), { code: event.code });
+    if (event?.type === 'result' && event.result && typeof event.result === 'object') return event;
+    if (event?.type !== 'progress' || typeof event.stage !== 'string' || typeof event.label !== 'string' || typeof event.detail !== 'string') {
+      throw new Error('The app returned an invalid generation update. Your previous result is unchanged.');
+    }
+    onProgress(event);
+    return null;
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      received += value?.byteLength || 0;
+      if (received > 2 * 1024 * 1024) throw new Error('The generation response was too large. Your previous result is unchanged.');
+      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line) continue;
+        const event = consume(line);
+        if (event) return event.result;
+      }
+      if (done) {
+        if (buffer.trim()) {
+          const event = consume(buffer.trim());
+          if (event) return event.result;
+        }
+        throw new Error('The connection ended before a complete prompt arrived. Your brief and previous result are unchanged.');
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function requestJson(path, options = {}, timeout = 310000, onProgress = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(path, { ...options, signal: controller.signal });
+    if (response.ok && onProgress && response.headers?.get('content-type')?.includes('application/x-ndjson')) {
+      return await readGenerationStream(response, onProgress);
+    }
     const data = await response.json().catch(() => null);
     if (!response.ok) throw Object.assign(new Error(data?.error || `The request failed (${response.status}). Please try again.`), { code: data?.code });
     if (!data) throw new Error('The app returned an unreadable response. Please try again.');
@@ -902,58 +1545,234 @@ async function requestJson(path, options = {}, timeout = 310000) {
   } finally { clearTimeout(timer); }
 }
 
+let generationProgress = null;
+let generationProgressTimer;
+
+function progressDuration(milliseconds) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
+}
+
+function updateGenerationClock() {
+  clearTimeout(generationProgressTimer);
+  if (!generationProgress) return;
+  const now = generationProgress.finishedAt ?? Date.now();
+  const total = progressDuration(now - generationProgress.startedAt);
+  const active = generationProgress.steps.at(-1);
+  els['generation-progress-elapsed'].textContent = `${total} elapsed`;
+  if (active && !generationProgress.finishedAt) active.time.textContent = progressDuration(now - active.startedAt);
+  els['generation-progress-wait'].hidden = Boolean(generationProgress.finishedAt) || !active
+    || !['expanding', 'generating', 'correcting', 'correcting_subjects', 'correcting_format'].includes(active.stage) || now - active.startedAt < 15000;
+  if (!generationProgress.finishedAt) generationProgressTimer = setTimeout(updateGenerationClock, 1000);
+}
+
+function updateGenerationProgress(event) {
+  if (!generationProgress || generationProgress.finishedAt) return;
+  const now = Date.now();
+  const previous = generationProgress.steps.at(-1);
+  if (previous?.stage !== event.stage) {
+    if (previous) {
+      previous.row.dataset.state = 'done';
+      previous.marker.textContent = '✓';
+      previous.row.setAttribute('aria-current', 'false');
+      previous.time.textContent = progressDuration(now - previous.startedAt);
+    }
+    const row = document.createElement('li');
+    row.dataset.state = 'active';
+    row.setAttribute('aria-current', 'step');
+    const marker = document.createElement('span');
+    marker.className = 'generation-step-marker';
+    marker.setAttribute('aria-hidden', 'true');
+    marker.textContent = '•';
+    const label = document.createElement('span');
+    label.className = 'generation-step-label';
+    label.textContent = event.label;
+    const time = document.createElement('span');
+    time.className = 'generation-step-time';
+    row.append(marker, label, time);
+    els['generation-progress-steps'].append(row);
+    generationProgress.steps.push({ stage: event.stage, startedAt: now, row, marker, time });
+  }
+  els['generation-progress-detail'].textContent = `${event.label}. ${event.detail}`;
+  if (!generationProgress.revealed && ['expanding', 'generating'].includes(event.stage)) {
+    generationProgress.revealed = true;
+    els['generation-progress'].scrollIntoView?.({ block: 'nearest' });
+  }
+  updateGenerationClock();
+}
+
+function startGenerationProgress(submitted) {
+  clearTimeout(generationProgressTimer);
+  generationProgress = { startedAt: Date.now(), finishedAt: null, steps: [] };
+  els['generation-progress-steps'].replaceChildren();
+  els['generation-progress'].hidden = false;
+  els['generation-progress'].dataset.state = 'running';
+  els['generation-progress-title'].textContent = submitted.outputFormat === 'storyboard' ? 'Building your storyboard' : 'Generating your prompt';
+  els['generation-progress-model'].textContent = [providerNames[savedConnection?.kind], savedConnection?.model].filter(Boolean).join(' · ');
+  updateGenerationProgress({ stage: 'sending', label: 'Sending your request', detail: 'Waiting for the app to begin.' });
+}
+
+function finishGenerationProgress(error = null, result = null) {
+  if (!generationProgress || generationProgress.finishedAt) return;
+  const active = generationProgress.steps.at(-1);
+  if (active) {
+    active.row.dataset.state = error ? 'error' : 'done';
+    active.marker.textContent = error ? '!' : '✓';
+    active.row.setAttribute('aria-current', 'false');
+    active.time.textContent = progressDuration(Date.now() - active.startedAt);
+  }
+  generationProgress.finishedAt = Date.now();
+  els['generation-progress'].dataset.state = error ? 'error' : 'done';
+  els['generation-progress-title'].textContent = error ? 'Generation stopped' : 'Ready for review';
+  els['generation-progress-detail'].textContent = error
+    ? error.message : result?.repair && !result.repair.applied
+      ? result.repair.reason === 'time_budget'
+        ? 'Your first draft is ready for review. There was no time left for a format correction; check the remaining issues below.'
+        : result.repair.reason === 'correction_failed'
+          ? 'Your first draft was kept because the format correction could not finish. Review the remaining issues below.'
+          : 'Your first draft was kept because the format correction did not improve its checks. Review the remaining issues below.'
+      : 'Your result is ready. Review the script and its format checks below.';
+  if (!error && result?.formatRepair?.applied) els['generation-progress-detail'].textContent = `Storyboard formatting was fixed automatically. ${els['generation-progress-detail'].textContent}`;
+  else if (!error && result?.subjectRepair?.applied) els['generation-progress-detail'].textContent = `Subject IDs and reference lists were fixed automatically. ${els['generation-progress-detail'].textContent}`;
+  if (!error && result?.repair?.reason === 'correction_failed' && active?.stage === 'correcting') {
+    active.row.dataset.state = 'warning';
+    active.marker.textContent = '!';
+  }
+  updateGenerationClock();
+}
+
 function getConnectionInput() {
   const kind = els['connection-kind'].value;
   return {
     kind,
-    baseUrl: kind === 'ollama' ? els['connection-url'].value.trim() : '',
+    baseUrl: ['ollama', 'lmstudio'].includes(kind) ? els['connection-url'].value.trim() : '',
     model: els['connection-model'].value.trim(),
+    ...(['openai', 'anthropic', 'openrouter', 'lmstudio'].includes(kind) && els['connection-key'].value.trim()
+      ? { apiKey: els['connection-key'].value.trim() } : {}),
   };
+}
+
+function normalizedConnectionAddress(kind, value = '') {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (kind !== 'lmstudio') return trimmed;
+  try {
+    const url = new URL(trimmed);
+    if (['', '/', '/v1', '/v1/'].includes(url.pathname) && !url.search && !url.hash) return url.origin;
+  } catch { /* Incomplete address edits stay dirty until valid. */ }
+  return trimmed;
+}
+
+function credentialInfoKey(settings) {
+  return settings.kind === 'lmstudio' ? `lmstudio:${normalizedConnectionAddress(settings.kind, settings.baseUrl)}` : settings.kind;
 }
 
 function connectionIsDirty() {
   if (!savedConnection) return true;
   const draft = getConnectionInput();
-  return draft.kind !== savedConnection.kind || draft.model !== savedConnection.model ||
-    (draft.kind === 'ollama' && draft.baseUrl.replace(/\/+$/, '') !== (savedConnection.baseUrl || '').replace(/\/+$/, ''));
+  return Boolean(draft.apiKey) || draft.kind !== savedConnection.kind || draft.model !== savedConnection.model ||
+    (['ollama', 'lmstudio'].includes(draft.kind) && normalizedConnectionAddress(draft.kind, draft.baseUrl) !== normalizedConnectionAddress(savedConnection.kind, savedConnection.baseUrl));
 }
 
 function updateConnectionHints() {
-  const isOllama = els['connection-kind'].value === 'ollama';
-  els['connection-url-field'].hidden = !isOllama;
-  els['connection-url'].required = isOllama;
-  // Disabled/hidden fields must not block OpenRouter's native form validation.
-  els['connection-url'].disabled = !isOllama;
-  els['connection-host-help'].hidden = !isOllama;
-  els['connection-host-help'].textContent = `“localhost” means the computer hosting Prompt Studio (${hostingLabel}), not the device with this browser. Use the other computer’s LAN address for a shared Ollama server.`;
+  const kind = els['connection-kind'].value;
+  const label = providerNames[kind];
+  const isOllama = kind === 'ollama';
+  const isLMStudio = kind === 'lmstudio';
+  const isLocal = isOllama || isLMStudio;
+  const hasKeyField = ['openai', 'anthropic', 'openrouter', 'lmstudio'].includes(kind);
+  const credentials = credentialInfo[credentialInfoKey(getConnectionInput())];
+  els['connection-form'].dataset.provider = kind;
+  els['connection-url-field'].hidden = !isLocal;
+  els['connection-url'].required = isLocal;
+  els['connection-url-label'].textContent = `${label} address`;
+  els['connection-url'].placeholder = isLMStudio ? 'http://127.0.0.1:1234' : 'http://127.0.0.1:11434';
+  // Disabled/hidden fields must not block the selected provider's form validation.
+  els['connection-url'].disabled = !isLocal;
+  els['connection-key-field'].hidden = !hasKeyField;
+  els['connection-key'].disabled = !hasKeyField;
+  els['connection-key'].required = false;
+  els['connection-key-label'].textContent = isLMStudio ? 'Server API token · optional' : `${label} API key`;
+  els['connection-key'].placeholder = credentials?.hasApiKey ? 'Key configured · leave blank to keep it' : isLMStudio ? 'Only if server authentication is enabled' : 'Paste your API key';
+  els['connection-key-help'].textContent = isLMStudio
+    ? `${credentials?.hasApiKey ? 'A token is configured for this node. Leave blank to keep it. ' : ''}Only needed when LM Studio server authentication is enabled. Saved tokens are specific to the node address and stay out of saved projects.`
+    : credentials?.hasApiKey
+    ? `A key is configured on the app server${credentials.credentialSource === 'environment' ? ' through its environment' : ''}. Leave blank to keep it, or paste a replacement. Save connection stores a new key on the server; keys stay out of saved projects.`
+    : 'Paste your API key, or leave blank to use a key already configured on the app server. Save connection stores a new key on the server; keys stay out of saved projects.';
+  els['connection-host-help'].hidden = !isLocal;
+  els['connection-host-help'].textContent = `“localhost” means the computer hosting Prompt Studio (${hostingLabel}), not the device with this browser. Use the other computer’s LAN address for a shared ${label} server.${isLMStudio ? ' Start the LM Studio server and enable LAN access on that computer. Enter its address with or without /v1.' : ''}`;
   els['connection-provider-help'].textContent = isOllama
     ? 'Ollama runs on the computer you choose. No cloud AI service or per-request API charge.'
-    : 'OpenRouter sends your brief to a cloud model and uses paid API credits. Uses the app server’s configured credentials; no key is stored in your browser.';
+    : isLMStudio
+      ? 'LM Studio runs downloaded models on the computer you choose. Your brief and asset descriptions go to that local or LAN node, with no cloud AI service or per-request API charge.'
+    : kind === 'openrouter'
+      ? 'OpenRouter sends your brief to a cloud model and uses paid API credits. Your key is saved on the app server and stays out of saved projects.'
+      : `${label} receives your brief and asset descriptions. Generation uses your API account and may incur charges. Refresh models only reads the models available to your key.`;
   els['connection-model-help'].textContent = isOllama
-    ? 'Test connection lists installed models without generating anything. Connection settings are saved on the app server.'
-    : 'Enter an OpenRouter model ID. Test checks the saved connection without generating anything. Settings are saved on the app server.';
-  els['connection-model'].placeholder = isOllama ? 'qwen3.5:latest' : 'google/gemini-2.5-flash';
+    ? 'Choose an installed model from this Ollama node. Refresh models reads its current list without generating anything. Save connection activates your choice.'
+    : isLMStudio
+      ? 'Refresh models reads the available model IDs from this LM Studio node without generating anything. Choose a model, then Save connection. Manual model IDs are also supported.'
+    : kind === 'openrouter'
+      ? 'Enter an OpenRouter model ID. Test checks the entered or saved key without generating anything. Settings are saved on the app server.'
+      : `Refresh models to load ${label}’s available ${kind === 'openai' ? 'text ' : ''}models, then choose one. You can also enter a model ID manually. Save connection activates your choice.`;
+  els['connection-model'].placeholder = { ollama: 'qwen3.5:latest', lmstudio: 'LM Studio model ID', openrouter: 'google/gemini-2.5-flash', openai: 'OpenAI model ID', anthropic: 'Claude model ID' }[kind];
+  updateModelPicker();
 }
 
 function setConnectionFields(settings) {
-  const kind = settings?.kind === 'openrouter' ? 'openrouter' : 'ollama';
+  const kind = Object.hasOwn(providerNames, settings?.kind) ? settings.kind : 'ollama';
   connectionKind = kind;
   els['connection-kind'].value = kind;
   els['connection-url'].value = settings?.baseUrl || '';
+  connectionAddress = normalizedConnectionAddress(kind, settings?.baseUrl);
   els['connection-model'].value = settings?.model || '';
+  els['connection-key'].value = settings?.apiKey || '';
+  if (typeof settings?.hasApiKey === 'boolean') credentialInfo[credentialInfoKey(settings)] = { hasApiKey: settings.hasApiKey, credentialSource: settings.credentialSource };
+  manualModelEntry = false;
   connectionDrafts[kind] = getConnectionInput();
   updateConnectionHints();
 }
 
-function setModelChoices(provider) {
-  els['connection-models'].replaceChildren();
-  for (const item of (Array.isArray(provider?.models) ? provider.models : [])) {
-    const name = typeof item === 'string' ? item : item?.name || item?.model || item?.id;
-    if (!name) continue;
+function canonicalModelName(name) {
+  return name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : `${name}:latest`;
+}
+
+function updateModelPicker() {
+  const kind = els['connection-kind'].value;
+  const usesPicker = kind !== 'openrouter';
+  const current = els['connection-model'].value.trim();
+  const manual = manualModelEntry || !current;
+  const select = els['connection-model-select'];
+  select.replaceChildren();
+  const append = (value, label) => {
     const option = document.createElement('option');
-    option.value = name;
-    els['connection-models'].append(option);
+    option.value = value; option.textContent = label;
+    select.append(option);
+  };
+  append('', 'Choose a model or enter a name…');
+  if (current && !installedModels.includes(current)) {
+    const isAlias = kind === 'ollama' && installedModels.some(name => canonicalModelName(name) === canonicalModelName(current));
+    append(current, `${current} (${isAlias || !modelListLoaded ? 'current selection' : ['ollama', 'lmstudio'].includes(kind) ? 'not in this node’s list' : 'not in the available list'})`);
   }
+  for (const name of installedModels) append(name, name);
+  // Assign only after all native options exist; never implicitly choose the first model.
+  select.value = manual ? '' : current;
+  select.hidden = !usesPicker;
+  select.disabled = !usesPicker;
+  select.required = false;
+  els['connection-model-manual'].hidden = usesPicker && !manual;
+  els['connection-model'].hidden = usesPicker && !manual;
+  els['connection-model'].disabled = usesPicker && !manual;
+  els['connection-model'].required = !usesPicker || manual;
+  els['connection-model-manual-label'].hidden = !usesPicker;
+  els['connection-model-label'].setAttribute('for', usesPicker ? 'connection-model-select' : 'connection-model');
+}
+
+function setModelChoices(provider) {
+  installedModels = [...new Set((Array.isArray(provider?.models) ? provider.models : [])
+    .map(item => typeof item === 'string' ? item : item?.name || item?.model || item?.id)
+    .filter(name => typeof name === 'string' && name.trim() && name.length <= 200))].sort((a, b) => a.localeCompare(b));
+  modelListLoaded = Boolean(provider?.modelsLoaded || installedModels.length);
+  updateModelPicker();
 }
 
 function setConnectionResult(message, error = false) {
@@ -964,27 +1783,31 @@ function setConnectionResult(message, error = false) {
 function displayProvider(provider) {
   providerAvailable = Boolean(provider?.available);
   const kind = savedConnection?.kind || provider?.kind || 'ollama';
+  const label = providerNames[kind] || provider?.label || 'AI provider';
   const model = provider?.model || savedConnection?.model || 'the configured model';
   els.connection.dataset.state = providerAvailable ? 'ready' : 'error';
   els['connection-message'].textContent = providerAvailable
     ? kind === 'ollama'
       ? `Ollama · ${model}. Your brief and selected media are analyzed on your chosen computers; no cloud AI or per-request API charge.`
-      : `OpenRouter · ${model}. Your brief and asset descriptions are sent to this cloud model. Each rewrite uses paid OpenRouter credits.`
+      : kind === 'lmstudio'
+        ? `LM Studio · ${model}. Your brief and asset descriptions are sent to your chosen local or LAN node; no cloud AI or per-request API charge.`
+      : `${label} · ${model}. Your brief and asset descriptions are sent to this cloud model. Each rewrite uses your ${label} API account.`
     : (provider?.error || 'Your AI connection is unavailable. Open AI connection below to check the address and model.');
-  els['connection-summary'].textContent = `${kind === 'ollama' ? 'Ollama' : 'OpenRouter'} · ${model}`;
-  els['asset-media-help'].textContent = kind === 'ollama' ? mediaHelp : 'Automatic asset drafting requires Ollama. You can still add and edit cards manually with OpenRouter. No media files are sent to OpenRouter.';
+  els['connection-summary'].textContent = `${label} · ${model}`;
+  els['asset-media-help'].textContent = kind === 'ollama' ? mediaHelp : `Automatic asset drafting requires Ollama. You can still add and edit cards manually with ${label}. No media files are sent to ${label}.`;
   els['connection-retry'].hidden = providerAvailable;
 }
 
 async function loadStatus() {
   if (generating || assetBusy || connectionBusy) return;
   const preserveDraft = savedConnection && connectionIsDirty();
+  const initialDraft = JSON.stringify(getConnectionInput());
   connectionBusy = 'status';
   updateActions();
   els['connection-message'].textContent = 'Checking your AI connection…';
   els.connection.dataset.state = 'loading';
   try {
-    const status = await requestJson('/api/status?refresh=1', {}, 30000);
+    const status = await requestJson('/api/status?refresh=1', {}, 45000);
     els.version.textContent = `v${status.version || '1.3.0'}`;
     document.title = `Prompt Studio · ${status.version || '1.3.0'}`;
     hostingLabel = status.hosting?.label || 'this computer';
@@ -996,7 +1819,7 @@ async function loadStatus() {
       model: status.provider?.model || '',
     };
     savedConnectionFingerprint = status.connectionFingerprint || null;
-    if (!preserveDraft) { setConnectionFields(savedConnection); setModelChoices(status.provider); }
+    if (!preserveDraft && initialDraft === JSON.stringify(getConnectionInput())) { setConnectionFields(savedConnection); setModelChoices(status.provider); }
     else connectionChanged();
     updateConnectionHints();
     displayProvider(status.provider);
@@ -1020,52 +1843,114 @@ function connectionChanged() {
 async function changeConnection(action, event) {
   event?.preventDefault();
   if (generating || assetBusy || connectionBusy) return;
-  if (!els['connection-form'].reportValidity()) return;
   const draft = getConnectionInput();
-  if (!draft.model) { setConnectionResult('Enter a model name.', true); els['connection-model'].focus(); return; }
+  const discovering = action === 'test' && draft.kind !== 'openrouter';
+  const isOllama = draft.kind === 'ollama';
+  const isLocal = ['ollama', 'lmstudio'].includes(draft.kind);
+  const label = providerNames[draft.kind];
+  if (discovering) {
+    if (isLocal && (!draft.baseUrl || !els['connection-url'].reportValidity())) { setConnectionResult(`Enter the ${label} address to load its models.`, true); focusSection(els['connection-url']); return; }
+  } else {
+    if (!els['connection-form'].reportValidity()) return;
+    if (!draft.model) { setConnectionResult('Choose a model or enter its name.', true); focusSection(els['connection-model']); return; }
+  }
   connectionBusy = action;
   updateActions();
-  setConnectionResult(action === 'test' ? 'Checking the connection without generating a prompt…' : 'Saving the connection on the app server…');
+  setConnectionResult(discovering ? isOllama ? 'Loading installed models from this Ollama node…' : `Loading available models from ${label}…` : action === 'test' ? 'Checking the connection without generating a prompt…' : 'Saving the connection on the app server…');
   try {
     const result = await requestJson(action === 'test' ? '/api/connection/test' : '/api/settings', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(discovering ? { ...draft, model: '' } : draft),
     }, 45000);
-    setModelChoices(result.provider);
+    const sameDraft = JSON.stringify(draft) === JSON.stringify(getConnectionInput());
+    if (action === 'test' && !sameDraft) return;
     if (action === 'save') {
-      savedConnection = result.settings || draft;
+      // Keep credentials out of persistent identities, including compatibility fallbacks.
+      const { apiKey: submittedKey, ...publicDraft } = draft;
+      savedConnection = result.settings || publicDraft;
       savedConnectionFingerprint = result.connectionFingerprint || null;
-      setConnectionFields(savedConnection);
+      if (submittedKey && connectionDrafts[draft.kind]?.apiKey === submittedKey
+        && credentialInfoKey(connectionDrafts[draft.kind]) === credentialInfoKey(draft)) delete connectionDrafts[draft.kind].apiKey;
+      if (typeof savedConnection.hasApiKey === 'boolean') credentialInfo[credentialInfoKey(savedConnection)] = { hasApiKey: savedConnection.hasApiKey, credentialSource: savedConnection.credentialSource };
+      if (sameDraft) { setConnectionFields(savedConnection); setModelChoices(result.provider); }
       displayProvider(result.provider);
+      if (!sameDraft) { setConnectionResult('Connection saved. Your newer connection edits are still unsaved.'); return; }
       setConnectionResult(result.provider?.available
         ? 'Connection saved and ready. Your brief and result are unchanged.'
         : `Connection saved, but not ready: ${result.provider?.error || 'Check the address and model.'}`, !result.provider?.available);
     } else {
+      setModelChoices(result.provider);
       const count = Array.isArray(result.provider?.models) ? result.provider.models.length : 0;
-      setConnectionResult(result.provider?.available
+      const modelListed = installedModels.some(name => isOllama ? canonicalModelName(name) === canonicalModelName(draft.model) : name === draft.model);
+      setConnectionResult(discovering && count
+        ? `${count}${isOllama ? ' installed' : ''} ${count === 1 ? 'model is' : 'models are'} available in the Model dropdown. ${!draft.model ? 'Choose a model, then Save connection to use it.' : modelListed ? connectionIsDirty() ? 'Save connection to use your choice.' : 'Your saved connection is unchanged.' : `Your current model is not in ${isLocal ? 'this node’s' : 'the available'} list. Choose a listed model, then Save connection.`}`
+        : discovering ? `${isOllama ? 'No installed local models were returned.' : `No available models were returned by ${label}.`} ${result.provider?.error || (isOllama ? 'Install a model on this Ollama node, then refresh.' : isLocal ? 'Check the LM Studio server, available models, and optional token, then refresh.' : 'Check the API key and account access, then refresh.')} Your saved connection is unchanged.`
+        : result.provider?.available
         ? `Connection works.${count ? ` ${count} installed ${count === 1 ? 'model is' : 'models are'} available in the Model field.` : ''} ${connectionIsDirty() ? 'Save connection to use these settings.' : 'Your saved connection is unchanged.'}`
-        : `Connection test failed: ${result.provider?.error || 'Check the address and model.'} Your saved connection is unchanged.`, !result.provider?.available);
+        : `Connection test failed: ${result.provider?.error || 'Check the address and model.'} Your saved connection is unchanged.`, discovering ? !count : !result.provider?.available);
     }
-  } catch (error) { setConnectionResult(`${error.message} Your brief and result are unchanged.`, true); }
+  } catch (error) {
+    if (JSON.stringify(draft) === JSON.stringify(getConnectionInput())) {
+      if (discovering) setModelChoices(null);
+      setConnectionResult(`${error.message} Your brief and result are unchanged.`, true);
+    }
+  }
   finally { connectionBusy = ''; updateActions(); }
 }
 
-function addValidationList(items, className, label) {
+function addValidationList(items, className, label, newItems = []) {
   if (!items.length) return;
+  const heading = document.createElement('p');
+  heading.className = 'validation-list-heading';
+  heading.textContent = label;
   const list = document.createElement('ul');
   list.className = className;
   list.setAttribute('aria-label', label);
   for (const item of items) {
     const li = document.createElement('li');
-    li.textContent = typeof item === 'string' ? item : (item.message || JSON.stringify(item));
+    const message = typeof item === 'string' ? item : (item.message || JSON.stringify(item));
+    li.textContent = newItems.includes(item) ? `New: ${message}` : message;
     list.append(li);
   }
-  els['validation-details'].append(list);
+  els['validation-details'].append(heading, list);
 }
 
-function displayValidation(validation) {
+function addReviewReminders(notes) {
+  if (!notes.length) return;
+  const details = document.createElement('details');
+  details.className = 'validation-review';
+  details.open = false;
+  const summary = document.createElement('summary');
+  summary.textContent = `Review reminders (${notes.length})`;
+  summary.setAttribute('aria-describedby', 'validation-review-help');
+  const explanation = document.createElement('p');
+  explanation.id = 'validation-review-help';
+  explanation.textContent = 'These are limits of text checks, not detected errors; no manual fix is required just to clear them.';
+  const list = document.createElement('ul');
+  list.className = 'validation-review-notes';
+  list.setAttribute('aria-label', 'Review reminders');
+  for (const note of notes) {
+    const item = document.createElement('li');
+    item.textContent = note;
+    list.append(item);
+  }
+  details.append(summary, explanation, list);
+  els['validation-details'].append(details);
+}
+
+function clearRepairSummary() {
+  els['validation-repair-summary'].textContent = '';
+  els['validation-repair-summary'].hidden = true;
+}
+
+function displayValidation(validation, repairUpdate = null) {
+  clearRepairSummary();
   const errors = Array.isArray(validation?.errors) ? validation.errors : [];
   const warnings = Array.isArray(validation?.warnings) ? validation.warnings : [];
+  const reviewNotes = Array.isArray(validation?.reviewNotes) ? [...new Set(validation.reviewNotes.filter(note => typeof note === 'string' && note.trim()))] : [];
   const validResponse = validation && Array.isArray(validation.errors) && Array.isArray(validation.warnings);
+  lastValidation = validResponse ? validation : null;
+  validationRevision = validResponse ? revision : -1;
+  resultNeedsCheck = !validResponse;
   els['validation-details'].replaceChildren();
   if (!validResponse) {
     els['validation-box'].dataset.state = 'warning';
@@ -1075,55 +1960,106 @@ function displayValidation(validation) {
     return;
   }
   els['validation-box'].dataset.state = errors.length ? 'error' : warnings.length ? 'warning' : 'valid';
-  els['validation-title'].textContent = errors.length ? 'Review the format' : warnings.length ? 'Format checked · review notes' : 'Structural checks passed';
+  els['validation-title'].textContent = errors.length ? 'Review the format' : warnings.length ? 'Format checked · warnings found' : 'Structural checks passed';
   els['validation-icon'].textContent = errors.length ? '!' : warnings.length ? '○' : '✓';
   els['validation-description'].textContent = errors.length
-    ? `${errors.length} ${errors.length === 1 ? 'issue needs' : 'issues need'} attention. You can edit the prompt and check it again.`
-    : 'Review the scene, dialogue, and timing before sending this to H3.';
-  addValidationList(errors, 'validation-errors', 'Format errors');
-  addValidationList(warnings, 'validation-warnings', 'Review notes');
+    ? `${errors.length} ${errors.length === 1 ? 'issue needs' : 'issues need'} attention. ${(resultCreativity ?? els.creativity.value) === 'literal' ? 'Check these against your source. AI repair is disabled for Verbatim output.' : 'Edit the result or ask AI to fix it below.'}`
+    : warnings.length ? `${warnings.length} ${warnings.length === 1 ? 'warning needs' : 'warnings need'} review. See the detected warnings below.`
+      : `No format errors or warnings were found. ${reviewNotes.length ? 'Review reminders below explain what text checks cannot verify.' : 'Review the result before sending it to H3.'}`;
+  const previousErrors = Array.isArray(repairUpdate?.previousValidation?.errors) ? repairUpdate.previousValidation.errors : [];
+  const introduced = repairUpdate?.outcome === 'accepted' ? errors.filter(error => !previousErrors.includes(error)) : [];
+  addValidationList(errors, 'validation-errors', 'Format errors', introduced);
+  addValidationList(warnings, 'validation-warnings', 'Detected warnings');
+  addReviewReminders(reviewNotes);
+  if (repairUpdate) {
+    const remaining = errors.length;
+    const remainingText = remaining ? `${remaining} format ${remaining === 1 ? 'issue remains' : 'issues remain'}` : 'No format issues remain';
+    const fixed = previousErrors.filter(error => !errors.includes(error)).length;
+    const summary = repairUpdate.outcome === 'accepted'
+      ? `${repairUpdate.automatic ? 'Format fixes applied automatically.' : repairUpdate.partial ? 'AI fixes applied where they improved the script.' : 'AI fix applied.'} ${fixed ? `${fixed} format ${fixed === 1 ? 'issue fixed' : 'issues fixed'}. ` : ''}${introduced.length ? `${introduced.length} new format ${introduced.length === 1 ? 'issue' : 'issues'}. ` : ''}${remainingText}. Issue list updated.`
+      : repairUpdate.outcome === 'regression'
+        ? `AI fix not applied. The current script was kept. ${remainingText}. Issue list updated.`
+        : repairUpdate.outcome === 'undo'
+          ? `AI fix undone. Original issue list restored. ${remainingText}.`
+          : `AI returned the same script. ${remainingText}. Issue list updated.`;
+    els['validation-repair-summary'].textContent = summary;
+    els['validation-repair-summary'].dataset.outcome = repairUpdate.outcome;
+    els['validation-repair-summary'].hidden = false;
+  }
 }
 
 async function generate(event) {
+  if (timelineEditor.requireDecision()) { event?.preventDefault(); return; }
   event?.preventDefault();
-  if (generating || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable) return;
+  if (generating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable) return;
   if (!els['rewrite-form'].reportValidity()) return;
-  if (!els.prompt.value.trim()) { showError('Add a video idea before formatting.'); els.prompt.focus(); return; }
+  if (!els.prompt.value.trim()) { showError('Add a video idea before formatting.'); focusSection(els.prompt); return; }
   const assetErrors = assetProblems();
   if (assetErrors.length) {
     showError(assetErrors.join(' '));
-    els['asset-add'].focus();
+    focusSection(els['asset-add']);
     return;
   }
   clearError();
   cancelExampleReplacement();
   generating = true;
+  repairUndo = null;
+  repairEditRequested = false;
+  els['repair-status'].textContent = '';
+  clearRepairSummary();
+  void completionSounds.unlock();
   revision += 1;
   updateActions();
-  const usesOllama = savedConnection?.kind === 'ollama';
+  const usesLocalProvider = ['ollama', 'lmstudio'].includes(savedConnection?.kind);
   const submitted = getInput();
   const usesExpansion = submitted.creativity === 'fluff';
+  const mayRepairStoryboard = submitted.outputFormat === 'storyboard' && submitted.creativity !== 'literal';
+  startGenerationProgress(submitted);
   let refreshConnection = false;
   announce(usesExpansion
-    ? 'Expanding your idea, then formatting it for H3. Both AI passes can take up to five minutes.'
-    : usesOllama ? 'Shaping your prompt with Ollama. Loading the model and rewriting can take up to five minutes.' : 'Shaping your prompt. This can take up to two minutes.');
+    ? `Expanding your idea, then formatting it for H3. Both AI passes can take up to ${usesLocalProvider ? '30' : 'five'} minutes.`
+    : submitted.creativity === 'literal'
+      ? `Planning H3 fields and timing while keeping your source wording. This can take up to ${usesLocalProvider ? '30' : 'two'} minutes.`
+      : usesLocalProvider ? `Shaping your prompt with ${providerNames[savedConnection.kind]}. Loading the model and rewriting can take up to 30 minutes.`
+        : mayRepairStoryboard ? 'Planning your storyboard. Generation and any automatic formatting correction can take up to five minutes.' : 'Shaping your prompt. This can take up to two minutes.');
   try {
     const result = await requestJson('/api/rewrite', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...submitted, connectionFingerprint: savedConnectionFingerprint }),
-    }, usesOllama || usesExpansion ? 310000 : 130000);
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' }, body: JSON.stringify({ ...submitted, connectionFingerprint: savedConnectionFingerprint }),
+    }, usesLocalProvider ? LOCAL_GENERATION_TIMEOUT_MS + 10000 : usesExpansion || mayRepairStoryboard ? 310000 : 130000, updateGenerationProgress);
     if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('No prompt was returned. Your previous result is unchanged.');
-    els.output.value = result.text;
+    const parts = result.storyboardInputs;
+    if (submitted.outputFormat === 'storyboard' && (!parts || typeof parts.shared_continuity !== 'string' || typeof parts.script !== 'string' || !parts.script.trim())) {
+      throw new Error('Separate storyboard inputs were not returned. Your previous result is unchanged.');
+    }
+    els.output.value = submitted.outputFormat === 'storyboard' ? parts.script : result.text;
+    els['shared-continuity-output'].value = submitted.outputFormat === 'storyboard' ? parts.shared_continuity : '';
+    clearTimeout(copyTimer); clearTimeout(sharedCopyTimer);
+    els['copy-label'].textContent = submitted.outputFormat === 'storyboard' ? 'Copy script' : 'Copy prompt';
+    els['copy-shared-label'].textContent = 'Copy shared continuity';
     resultOutputFormat = submitted.outputFormat;
+    resultMode = submitted.mode;
+    resultDuration = submitted.outputFormat === 'h3' ? submitted.duration : null;
+    resultTiming = submitted.timing;
+    resultCreativity = submitted.creativity;
+    timelineEditor.reset();
     resultStoryboardSettings = submitted.storyboard || null;
     resultNeedsCheck = false;
+    markProjectChanged();
     els['storyboard-report'].textContent = typeof result.storyboardReport === 'string' ? result.storyboardReport : '';
     els['storyboard-report-section'].hidden = !els['storyboard-report'].textContent.trim();
     updateStoryboardPresentation();
     updateCounts();
     displayValidation(result.validation);
-    const resultName = submitted.outputFormat === 'storyboard' ? 'storyboard script' : 'H3 prompt';
-    announce(result.repair?.applied ? `Your ${resultName} is ready. One automatic format correction was applied; review, edit, and copy the result.` : `Your ${resultName} is ready to review, edit, and copy.`);
+    revealSection(els.output);
+    if (submitted.outputFormat === 'storyboard') revealSection(els['shared-continuity-output']);
+    const readyMessage = submitted.outputFormat === 'storyboard' ? 'Your shared continuity and script are ready' : 'Your H3 prompt is ready';
+    announce(result.formatRepair?.applied ? `${readyMessage}. Storyboard formatting was fixed automatically; review the result.`
+      : result.subjectRepair?.applied ? `${readyMessage}. Subject IDs and reference lists were fixed automatically; review the result.`
+      : result.repair?.applied ? `${readyMessage}. One automatic format correction was applied; review, edit, and copy the result.` : `${readyMessage} to review, edit, and copy.`);
+    finishGenerationProgress(null, result);
+    completionSounds.play();
   } catch (error) {
+    finishGenerationProgress(error);
     refreshConnection = error.code === 'connection_changed';
     showError(error.message);
     announce('Your brief and previous result have been kept.');
@@ -1133,41 +2069,202 @@ async function generate(event) {
   }
 }
 
-async function validate() {
-  if (generating || validating || !els.output.value.trim()) return;
+// The output can belong to a different format/plan than the next generation.
+function getResultInput(options = {}) {
+  const input = getInput();
+  input.outputFormat = hasStoryboardOutput() ? 'storyboard' : 'h3';
+  input.mode = hasStoryboardOutput() ? 'reference' : resultMode || input.mode;
+  input.timing = hasStoryboardOutput() ? 'cued' : resultTiming || els.timing.value || 'cued';
+  input.creativity = resultCreativity ?? els.creativity.value;
+  if (input.creativity === 'literal') input.timing = 'cued';
+  input.rewriteInstructions = input.creativity === 'literal' ? '' : els['rewrite-instructions'].value;
+  input.duration = options.timelineOptions?.duration ?? resultDuration ?? input.duration;
+  input.assets = input.mode === 't2v' ? [] : assets.map(({ id, type, description }) => ({ id, type, description }));
+  input.referenceNotes = input.mode === 't2v' ? '' : els['reference-notes'].value;
+  if (hasStoryboardOutput()) input.storyboard = options.timelineOptions?.storyboard || resultStoryboardSettings || getStoryboardSettings();
+  else delete input.storyboard;
+  return input;
+}
+
+function resultSnapshot() {
+  return {
+    text: els.output.value, shared: els['shared-continuity-output'].value,
+    report: els['storyboard-report'].textContent, validation: lastValidation,
+    outputFormat: resultOutputFormat, mode: resultMode, duration: resultDuration,
+    timing: resultTiming, creativity: resultCreativity, storyboard: resultStoryboardSettings ? { ...resultStoryboardSettings } : null,
+  };
+}
+
+async function repairIssues() {
+  if (timelineEditor.requireDecision()) return;
+  if (els['repair-button'].disabled || generating || validating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || validationRevision !== revision || !lastValidation) return;
+  if ((resultCreativity ?? els.creativity.value) === 'literal') return;
+  const editingOnly = !lastValidation.errors.length && !lastValidation.warnings.length;
+  if (editingOnly && (!repairEditRequested || !els['repair-guidance'].value.trim())) return;
+  const previous = resultSnapshot();
+  const submitted = getResultInput();
+  const checkedRevision = revision;
+  const connectionFingerprint = savedConnectionFingerprint;
+  const repairGuidance = els['repair-guidance'].value;
+  const stale = () => checkedRevision !== revision || els.output.value !== previous.text || els['shared-continuity-output'].value !== previous.shared || JSON.stringify(getResultInput()) !== JSON.stringify(submitted) || savedConnectionFingerprint !== connectionFingerprint;
   clearError();
+  cancelExampleReplacement();
+  cancelProjectReplacement();
+  repairing = true;
+  generating = true;
+  clearRepairSummary();
+  void completionSounds.unlock();
+  els['repair-status'].textContent = editingOnly
+    ? 'AI is applying your requested adjustment. Your existing draft is kept until the edit is ready.'
+    : 'AI is checking the current result and fixing issues. Your existing draft is kept until the fix is ready.';
+  updateActions();
+  let refreshConnection = false;
+  try {
+    const result = await requestJson('/api/repair', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...submitted, connectionFingerprint, repairGuidance, ...(submitted.outputFormat === 'storyboard'
+        ? { storyboardInputs: { shared_continuity: previous.shared, script: previous.text } }
+        : { text: previous.text }) }),
+    }, ['ollama', 'lmstudio'].includes(savedConnection?.kind) ? 310000 : 130000);
+    if (stale()) {
+      els['repair-status'].textContent = 'Your draft changed while AI was working. The returned fix was not applied. Check the current result again.';
+      return;
+    }
+    const repair = result.repair;
+    if (!repair || typeof repair.accepted !== 'boolean' || typeof repair.changed !== 'boolean' || !['accepted', 'unchanged', 'regression'].includes(repair.reason) || !Array.isArray(result.validation?.errors) || !Array.isArray(result.validation?.warnings)) {
+      throw new Error('AI returned an incomplete fix. Your previous result is unchanged.');
+    }
+    const previousValidation = Array.isArray(result.previousValidation?.errors) ? result.previousValidation : previous.validation;
+    if (!repair.accepted || !repair.changed) {
+      displayValidation(result.validation, { outcome: repair.reason, previousValidation });
+      updateStoryboardPresentation();
+      els['repair-status'].textContent = repair.reason === 'unchanged'
+        ? 'AI returned the same result. Your draft is unchanged; add guidance or edit it yourself.'
+        : 'AI could not apply a useful fix. Your draft is unchanged; add guidance or edit the remaining issues yourself.';
+      announce(els['validation-repair-summary'].textContent);
+      return;
+    }
+    const parts = result.storyboardInputs;
+    if (typeof result.text !== 'string' || !result.text.trim() || result.text.length > 80000 || (submitted.outputFormat === 'storyboard' && (!parts || typeof parts.shared_continuity !== 'string' || typeof parts.script !== 'string' || !parts.script.trim() || parts.script.length + parts.shared_continuity.length > 80000))) {
+      throw new Error('AI returned an incomplete fix. Your previous result is unchanged.');
+    }
+    els.output.value = submitted.outputFormat === 'storyboard' ? parts.script : result.text;
+    els['shared-continuity-output'].value = submitted.outputFormat === 'storyboard' ? parts.shared_continuity : '';
+    if (els.output.value === previous.text && els['shared-continuity-output'].value === previous.shared) {
+      displayValidation(result.validation, { outcome: 'unchanged', previousValidation });
+      updateStoryboardPresentation();
+      els['repair-status'].textContent = 'AI returned the same result. Your draft is unchanged; add guidance or edit it yourself.';
+      announce(els['validation-repair-summary'].textContent);
+      return;
+    }
+    repairUndo = previous;
+    clearTimeout(copyTimer); clearTimeout(sharedCopyTimer);
+    els['copy-label'].textContent = submitted.outputFormat === 'storyboard' ? 'Copy script' : 'Copy prompt';
+    els['copy-shared-label'].textContent = 'Copy shared continuity';
+    resultOutputFormat = submitted.outputFormat;
+    resultMode = submitted.mode;
+    resultDuration = submitted.outputFormat === 'h3' ? submitted.duration : null;
+    resultTiming = submitted.timing;
+    resultCreativity = submitted.creativity;
+    resultStoryboardSettings = submitted.storyboard || null;
+    els['storyboard-report'].textContent = typeof result.storyboardReport === 'string' ? result.storyboardReport : previous.report;
+    els['storyboard-report-section'].hidden = !els['storyboard-report'].textContent.trim();
+    revision += 1;
+    timelineEditor.reset();
+    markProjectChanged();
+    displayValidation(result.validation, { outcome: 'accepted', previousValidation, partial: repair.partial === true, automatic: repair.automatic === true });
+    revealSection(els.output);
+    updateStoryboardPresentation();
+    updateCounts();
+    const remaining = result.validation.errors.length;
+    els['repair-status'].textContent = `${els['validation-repair-summary'].textContent} Review ${remaining ? 'the remaining issues and' : 'the creative intent and any'} notes. You can undo this fix.`;
+    announce(els['repair-status'].textContent);
+    completionSounds.play();
+  } catch (error) {
+    refreshConnection = error.code === 'connection_changed';
+    if (!stale()) {
+      els['repair-status'].textContent = 'The fix could not be applied. Your draft and guidance have been kept.';
+      showError(error.message);
+    }
+  } finally {
+    repairing = false;
+    generating = false;
+    updateActions();
+    if (refreshConnection) await loadStatus();
+  }
+}
+
+function undoRepair() {
+  if (!repairUndo || generating || validating || projectBusy || assetBusy || connectionBusy || timelineEditor.requireDecision()) return;
+  const previous = repairUndo;
+  repairUndo = null;
+  clearTimeout(copyTimer); clearTimeout(sharedCopyTimer);
+  els['copy-label'].textContent = previous.outputFormat === 'storyboard' ? 'Copy script' : 'Copy prompt';
+  els['copy-shared-label'].textContent = 'Copy shared continuity';
+  els.output.value = previous.text;
+  els['shared-continuity-output'].value = previous.shared;
+  els['storyboard-report'].textContent = previous.report;
+  els['storyboard-report-section'].hidden = !previous.report.trim();
+  resultOutputFormat = previous.outputFormat;
+  resultMode = previous.mode;
+  resultDuration = previous.duration;
+  resultTiming = previous.timing;
+  resultCreativity = previous.creativity ?? null;
+  resultStoryboardSettings = previous.storyboard;
+  revision += 1;
+  timelineEditor.reset();
+  markProjectChanged();
+  displayValidation(previous.validation, { outcome: 'undo' });
+  updateStoryboardPresentation();
+  els['repair-status'].textContent = 'AI fix undone. Your previous result has been restored.';
+  clearError();
+  updateCounts();
+  announce(els['repair-status'].textContent);
+}
+
+async function validate(options = {}) {
+  if (timelineEditor.requireDecision()) return;
+  if (generating || projectBusy || assetBusy || validating || !els.output.value.trim()) return;
+  clearError();
+  clearRepairSummary();
   const checkedRevision = revision;
   validating = true;
   updateActions();
   try {
+    const input = getResultInput(options);
     const result = await requestJson('/api/validate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...getInput(), text: els.output.value }),
+      body: JSON.stringify({ ...input, ...(hasStoryboardOutput()
+        ? { storyboardInputs: { shared_continuity: els['shared-continuity-output'].value, script: els.output.value } }
+        : { text: els.output.value }) }),
     }, 15000);
     if (checkedRevision === revision) {
       displayValidation(result.validation || result);
-      announce('Format check complete. Review the notes beneath your prompt.');
+      updateStoryboardPresentation();
+      announce(`${els['validation-title'].textContent}. ${els['validation-description'].textContent}`);
     }
-  } catch (error) { showError(error.message); }
+  } catch (error) {
+    if (checkedRevision === revision) showError(error.message);
+  }
   finally { validating = false; updateActions(); }
 }
 
 async function importFile(file) {
-  if (!file || generating) return;
+  if (!file || generating || projectBusy) return;
   clearError();
   if (!/\.(txt|md)$/i.test(file.name)) { showError('Choose a .txt or .md prompt file. Describe images, audio, and videos using Add asset.'); return; }
   if (file.size > 65536) { showError('That file is too large. Use a text file smaller than 64 KB.'); return; }
   const importRevision = revision;
   try {
     const text = await file.text();
-    if (generating || importRevision !== revision) { announce('The draft changed while the file was reading. Drop it again to replace the current brief.'); return; }
+    if (generating || projectBusy || importRevision !== revision) { announce('The draft changed while the file was reading. Drop it again to replace the current brief.'); return; }
     if (!text.trim()) throw new Error('That file is empty. Choose a file containing a video prompt.');
     if (text.length > els.prompt.maxLength) throw new Error(`The prompt is too long. Keep it under ${els.prompt.maxLength.toLocaleString()} characters.`);
     if (text.includes('\u0000')) throw new Error('That file does not look like plain text. Save it as a UTF-8 .txt or .md file.');
     els.prompt.value = text.replace(/^\uFEFF/, '');
     markChanged();
     announce(`Loaded ${file.name}. Your result has not been changed.`);
-    els.prompt.focus();
+    focusSection(els.prompt);
   } catch (error) { showError(error.message || 'Could not read that file. Try a UTF-8 text file.'); }
 }
 
@@ -1178,16 +2275,52 @@ els['connection-test'].addEventListener('click', () => changeConnection('test'))
 els['connection-kind'].addEventListener('change', () => {
   connectionDrafts[connectionKind] = {
     kind: connectionKind,
-    baseUrl: connectionKind === 'ollama' ? els['connection-url'].value.trim() : '',
+    baseUrl: ['ollama', 'lmstudio'].includes(connectionKind) ? els['connection-url'].value.trim() : '',
     model: els['connection-model'].value.trim(),
+    ...(['openai', 'anthropic', 'openrouter', 'lmstudio'].includes(connectionKind) && els['connection-key'].value.trim()
+      ? { apiKey: els['connection-key'].value.trim() } : {}),
   };
   setConnectionFields(connectionDrafts[els['connection-kind'].value]);
   setModelChoices(null);
   connectionChanged();
 });
-els['connection-url'].addEventListener('input', () => { setModelChoices(null); connectionChanged(); });
-els['connection-model'].addEventListener('input', connectionChanged);
+els['connection-url'].addEventListener('input', () => {
+  const kind = els['connection-kind'].value;
+  const nextAddress = normalizedConnectionAddress(kind, els['connection-url'].value);
+  // A manually entered node token must not follow edits to a different LAN address.
+  if (kind === 'lmstudio' && nextAddress !== connectionAddress) els['connection-key'].value = '';
+  connectionAddress = nextAddress;
+  setModelChoices(null); updateConnectionHints(); connectionChanged();
+});
+els['connection-key'].addEventListener('input', () => { setModelChoices(null); connectionChanged(); });
+els['connection-model'].addEventListener('input', () => { manualModelEntry = true; connectionChanged(); });
+els['connection-model-select'].addEventListener('change', () => {
+  if (generating || assetBusy || connectionBusy) return;
+  const model = els['connection-model-select'].value;
+  manualModelEntry = !model;
+  if (model) els['connection-model'].value = model;
+  updateModelPicker();
+  connectionChanged();
+  if (manualModelEntry) focusSection(els['connection-model']);
+});
 els['asset-files-add'].addEventListener('click', () => { if (!els['asset-files-add'].disabled) els['asset-files-input'].click(); });
+els['video-summary-add'].addEventListener('click', () => { if (!els['video-summary-add'].disabled) els['video-summary-input'].click(); });
+els['video-summary-input'].addEventListener('change', () => {
+  const file = els['video-summary-input'].files?.[0];
+  els['video-summary-input'].value = '';
+  return summarizeVideoFile(file);
+});
+els['video-summary-use'].addEventListener('click', useVideoSummary);
+els['video-summary-dismiss'].addEventListener('click', () => {
+  if (generating || projectBusy || assetBusy || connectionBusy) return;
+  clearVideoSummary(); clearVideoCharacters(); updateActions();
+  els['video-summary-status'].textContent = 'Summary dismissed. Your brief was kept.';
+});
+els['voice-suggestions-add'].addEventListener('click', addSuggestedVideoCharacters);
+els['voice-suggestions-dismiss'].addEventListener('click', () => {
+  if (generating || projectBusy || assetBusy || connectionBusy) return;
+  clearVideoCharacters(); updateActions();
+});
 els['asset-files-input'].addEventListener('change', () => {
   const files = Array.from(els['asset-files-input'].files || []);
   els['asset-files-input'].value = '';
@@ -1195,10 +2328,10 @@ els['asset-files-input'].addEventListener('change', () => {
 });
 els['asset-suggest'].addEventListener('click', suggestAssets);
 els['asset-suggestions-apply'].addEventListener('click', () => applySuggestions());
-els['asset-suggestions-dismiss'].addEventListener('click', () => { suggestedAssets = []; renderSuggestions(); });
+els['asset-suggestions-dismiss'].addEventListener('click', () => { if (projectBusy) return; suggestedAssets = []; renderSuggestions(); markProjectChanged(); });
 els['asset-add'].addEventListener('click', () => {
-  if (generating || assets.length >= MAX_ASSETS) return;
-  const id = `asset-${++assetSequence}`;
+  if (generating || projectBusy || assets.length >= MAX_ASSETS) return;
+  const id = nextAssetId();
   const asset = { id, type: els['asset-new-type'].value, description: '' };
   applyAssetChange([...assets, asset], 'Asset added. Describe it and the role it should play.', id);
 });
@@ -1208,19 +2341,29 @@ els['asset-review-confirm'].addEventListener('click', () => {
   assetReviewChanges.clear();
   els['asset-review'].hidden = true;
   els['asset-notice'].textContent = 'Reference numbers reviewed. Your wording has been kept.';
+  markProjectChanged();
   updateActions();
 });
 els.mode.addEventListener('change', () => { updateMode(); markChanged(); });
 els['output-format'].addEventListener('change', changeOutputFormat);
 els.timing.addEventListener('change', markChanged);
-for (const id of ['prompt', 'duration', 'seconds-per-chunk', 'chunk-count', 'reference-notes', 'creativity', 'audio', 'music', 'exact-text', 'output']) {
+for (const id of ['prompt', 'rewrite-instructions', 'duration', 'seconds-per-chunk', 'chunk-count', 'reference-notes', 'creativity', 'audio', 'music', 'exact-text', 'output', 'shared-continuity-output']) {
   els[id].addEventListener('input', markChanged);
 }
 els['validate-button'].addEventListener('click', validate);
+els['repair-edit-toggle'].addEventListener('click', () => {
+  if (els['repair-edit-toggle'].hidden || els['repair-edit-toggle'].disabled) return;
+  repairEditRequested = true;
+  updateActions();
+  focusSection(els['repair-guidance']);
+});
+els['repair-guidance'].addEventListener('input', updateActions);
+els['repair-button'].addEventListener('click', repairIssues);
+els['repair-undo'].addEventListener('click', undoRepair);
 els['import-button'].addEventListener('click', () => els['file-input'].click());
 els['file-input'].addEventListener('change', () => { const file = els['file-input'].files?.[0]; els['file-input'].value = ''; importFile(file); });
 function exampleDraftSnapshot() {
-  return JSON.stringify([els['output-format'].value, els.timing.value, els.mode.value, els.prompt.value, els['reference-notes'].value, els['exact-text'].value, assets]);
+  return JSON.stringify([els['output-format'].value, els.timing.value, els.mode.value, els.prompt.value, els['rewrite-instructions'].value, els['reference-notes'].value, els['exact-text'].value, assets]);
 }
 
 function cancelExampleReplacement() {
@@ -1233,7 +2376,7 @@ function cancelExampleReplacement() {
 els['example-cancel'].addEventListener('click', () => {
   cancelExampleReplacement();
   announce('Example replacement cancelled. Your brief and result are unchanged.');
-  els['example-button'].focus();
+  focusSection(els['example-button']);
 });
 
 els['example-button'].addEventListener('click', () => {
@@ -1255,7 +2398,7 @@ els['example-button'].addEventListener('click', () => {
   clearError();
   markChanged();
   announce(`Example loaded for the selected mode. Edit it or choose ${isStoryboard() ? 'Build storyboard script' : 'Format for H3'}.`);
-  els.prompt.focus();
+  focusSection(els.prompt);
 });
 
 els['drop-area'].addEventListener('dragenter', (event) => {
@@ -1291,45 +2434,62 @@ document.addEventListener('drop', (event) => {
   if (Array.from(event.dataTransfer?.types || []).includes('Files')) event.preventDefault();
 });
 
-els['copy-button'].addEventListener('click', async () => {
-  if (generating || !els.output.value.trim()) return;
+async function copyResult(shared = false) {
+  if (!shared && timelineEditor.requireDecision()) return;
+  if (!shared && timelineEditor.isOpen) timelineEditor.requestScript();
+  const output = shared ? els['shared-continuity-output'] : els.output;
+  const label = shared ? els['copy-shared-label'] : els['copy-label'];
+  const name = shared ? 'Shared continuity' : hasStoryboardOutput() ? 'Script' : 'Prompt';
+  const defaultLabel = shared ? 'Copy shared continuity' : hasStoryboardOutput() ? 'Copy script' : 'Copy prompt';
+  if (generating || !output.value.trim()) return;
   clearError();
   let copied = false;
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(els.output.value);
+      await navigator.clipboard.writeText(output.value);
       copied = true;
     }
   } catch { /* LAN HTTP may not allow the modern clipboard API. Try selection-based copying below. */ }
   if (!copied) {
-    els.output.focus();
-    els.output.select();
+    focusSection(output);
+    output.select();
     try { copied = document.execCommand('copy'); } catch { copied = false; }
   }
   if (copied) {
-    els['copy-label'].textContent = 'Copied';
-    announce('Prompt copied to your clipboard.');
-    clearTimeout(copyTimer);
-    copyTimer = setTimeout(() => { els['copy-label'].textContent = 'Copy prompt'; }, 2200);
+    label.textContent = 'Copied';
+    announce(`${name} copied to your clipboard.`);
+    if (shared) {
+      clearTimeout(sharedCopyTimer);
+      sharedCopyTimer = setTimeout(() => { label.textContent = defaultLabel; }, 2200);
+    } else {
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { label.textContent = defaultLabel; }, 2200);
+    }
   } else {
-    els.output.focus(); els.output.select();
-    showError('The browser blocked clipboard access. Your prompt is selected; press Ctrl+C or use your device’s Copy command.');
+    focusSection(output); output.select();
+    showError(`The browser blocked clipboard access. Your ${name.toLowerCase()} is selected; press Ctrl+C or use your device’s Copy command.`);
   }
-});
+}
+els['copy-button'].addEventListener('click', () => copyResult());
+els['copy-shared-button'].addEventListener('click', () => copyResult(true));
 
-els['download-button'].addEventListener('click', () => {
-  if (generating || !els.output.value.trim()) return;
-  const blob = new Blob([els.output.value], { type: 'text/plain;charset=utf-8' });
+function downloadResult(shared = false) {
+  if (!shared && timelineEditor.requireDecision()) return;
+  const output = shared ? els['shared-continuity-output'] : els.output;
+  if (generating || !output.value.trim()) return;
+  const blob = new Blob([output.value], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   const date = new Date();
   const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   link.href = url;
-  link.download = `prompt-studio-${resultOutputFormat === 'storyboard' ? 'storyboard' : els.mode.value}-${localDate}.txt`;
+  link.download = `prompt-studio-${shared ? 'shared-continuity' : hasStoryboardOutput() ? 'script' : resultMode || els.mode.value}-${localDate}.txt`;
   document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  announce('Your prompt was sent to the browser’s download folder.');
-});
+  announce(`Your ${shared ? 'shared continuity' : hasStoryboardOutput() ? 'script' : 'prompt'} was sent to the browser’s download folder.`);
+}
+els['download-button'].addEventListener('click', () => downloadResult());
+els['download-shared-button'].addEventListener('click', () => downloadResult(true));
 
 document.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing) {
@@ -1339,8 +2499,229 @@ document.addEventListener('keydown', (event) => {
 });
 
 els['voice-add'].addEventListener('click', addCharacterVoice);
+els['project-name'].addEventListener('input', () => { revision += 1; markProjectChanged(); updateActions(); });
+els['asset-new-type'].addEventListener('change', () => { revision += 1; markProjectChanged(); updateActions(); });
+els['project-saved'].addEventListener('change', () => { cancelProjectReplacement(); updateActions(); });
+els['project-refresh'].addEventListener('click', reloadSavedProjects);
+els['project-duplicate'].addEventListener('click', duplicateSelectedProject);
+els['project-delete'].addEventListener('click', offerProjectDeletion);
+els['project-delete-confirm'].addEventListener('click', confirmProjectDeletion);
+els['project-delete-cancel'].addEventListener('click', () => { cancelProjectDeletion(); focusSection(els['project-delete']); });
+window.addEventListener?.('focus', reloadSavedProjects);
+els['project-save'].addEventListener('click', () => localSaveProject());
+els['project-save-copy'].addEventListener('click', () => localSaveProject(true));
+els['project-export'].addEventListener('click', exportProject);
+els['project-open'].addEventListener('click', openSavedProject);
+els['project-import'].addEventListener('click', () => { if (!projectIsBusy()) els['project-file-input'].click(); });
+els['project-file-input'].addEventListener('change', () => {
+  const file = els['project-file-input'].files?.[0];
+  els['project-file-input'].value = '';
+  return openProjectFile(file);
+});
+els['project-replace'].addEventListener('click', () => {
+  if (!pendingProject || projectIsBusy()) return;
+  const pending = pendingProject;
+  cancelProjectReplacement();
+  if (pending.revision !== revision) { projectStatus('Your workspace changed. Open the project again to replace it.', true); return; }
+  try { restoreProject(pending.project, pending.id); }
+  catch (error) { projectStatus(error.message || 'Could not open the project. Your workspace was kept.', true); }
+});
+els['project-cancel'].addEventListener('click', () => {
+  cancelProjectReplacement();
+  projectStatus('Kept your current workspace.');
+  focusSection(els['project-open']);
+});
+window.addEventListener?.('beforeunload', event => {
+  if (!projectDirty && !timelineEditor.dirty) return;
+  event.preventDefault(); event.returnValue = '';
+});
+function initializeWorkspaceSplit() {
+  const workspace = $('workspace');
+  const divider = $('workspace-divider');
+  if (!workspace || !divider || !window.matchMedia) return;
+  const desktop = window.matchMedia('(min-width: 701px)');
+  const storageKey = 'prompt-studio:workspace-split:v1';
+  let preferred = 0.5;
+  let drag = null;
+  try {
+    const saved = Number(window.localStorage.getItem(storageKey));
+    if (Number.isFinite(saved) && saved >= 0.25 && saved <= 0.75) preferred = saved;
+  } catch { /* Resizing remains available when browser storage is blocked. */ }
+
+  function geometry() {
+    const rect = workspace.getBoundingClientRect();
+    const handleWidth = divider.getBoundingClientRect().width;
+    const available = Math.max(1, rect.width - handleWidth);
+    const minimum = Math.min(0.5, Math.max(0.25, 320 / available));
+    return { rect, handleWidth, available, minimum };
+  }
+  function render() {
+    const { minimum } = geometry();
+    const ratio = Math.min(1 - minimum, Math.max(minimum, preferred));
+    workspace.style.setProperty('--brief-width', `${ratio}fr`);
+    workspace.style.setProperty('--output-width', `${1 - ratio}fr`);
+    divider.setAttribute('aria-valuemin', String(Math.round(minimum * 100)));
+    divider.setAttribute('aria-valuemax', String(Math.round((1 - minimum) * 100)));
+    divider.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    divider.setAttribute('aria-valuetext', `Brief ${Math.round(ratio * 100)}%, output ${Math.round((1 - ratio) * 100)}%`);
+    return ratio;
+  }
+  function persist() {
+    try { window.localStorage.setItem(storageKey, String(preferred)); } catch { /* Keep the current layout. */ }
+  }
+  function move(event) {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const { rect, handleWidth, available, minimum } = geometry();
+    preferred = Math.min(1 - minimum, Math.max(minimum, (event.clientX - rect.left - drag.offset - handleWidth / 2) / available));
+    render();
+  }
+  function finish(commit) {
+    if (!drag) return;
+    const previous = drag;
+    drag = null;
+    if (!commit) preferred = previous.preferred;
+    document.body.classList.remove('workspace-resizing');
+    if (divider.hasPointerCapture(previous.pointerId)) divider.releasePointerCapture(previous.pointerId);
+    render();
+    if (commit) persist();
+  }
+  divider.addEventListener('pointerdown', event => {
+    if (!desktop.matches || event.button !== 0 || drag) return;
+    event.preventDefault();
+    divider.focus({ preventScroll: true });
+    const { rect, handleWidth, available } = geometry();
+    drag = { pointerId: event.pointerId, preferred, offset: event.clientX - rect.left - render() * available - handleWidth / 2 };
+    divider.setPointerCapture(event.pointerId);
+    document.body.classList.add('workspace-resizing');
+  });
+  divider.addEventListener('pointermove', move);
+  divider.addEventListener('pointerup', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    move(event); finish(true);
+  });
+  divider.addEventListener('pointercancel', event => { if (drag?.pointerId === event.pointerId) finish(false); });
+  divider.addEventListener('lostpointercapture', event => { if (drag?.pointerId === event.pointerId) finish(false); });
+  divider.addEventListener('dblclick', () => {
+    if (!desktop.matches) return;
+    finish(false); preferred = 0.5; render(); persist();
+  });
+  divider.addEventListener('keydown', event => {
+    if (!desktop.matches) return;
+    if (event.key === 'Escape' && drag) { event.preventDefault(); finish(false); return; }
+    if (drag || !['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    const { minimum } = geometry();
+    const step = event.shiftKey ? 0.1 : 0.02;
+    const current = render();
+    preferred = event.key === 'Enter' ? 0.5 : event.key === 'Home' ? minimum : event.key === 'End' ? 1 - minimum :
+      Math.min(1 - minimum, Math.max(minimum, current + (event.key === 'ArrowLeft' ? -step : step)));
+    render(); persist();
+  });
+  function resized() { finish(false); render(); }
+  window.addEventListener('resize', resized);
+  desktop.addEventListener('change', resized);
+  render();
+}
+
+function initializeCompletionSoundControls() {
+  const select = els['completion-sound'];
+  const preview = els['completion-sound-preview'];
+  const status = els['completion-sound-status'];
+  let previewRequest = 0;
+  select.value = completionSounds.value;
+  preview.disabled = completionSounds.value === 'none';
+  select.addEventListener('change', () => {
+    previewRequest += 1;
+    select.value = completionSounds.select(select.value);
+    preview.disabled = completionSounds.value === 'none';
+    status.textContent = '';
+    void completionSounds.unlock();
+  });
+  preview.addEventListener('click', async () => {
+    if (completionSounds.value === 'none') return;
+    const request = ++previewRequest;
+    status.textContent = '';
+    const played = await completionSounds.preview();
+    if (!played && request === previewRequest && completionSounds.value !== 'none') status.textContent = 'Sound could not play. Check that this browser allows audio, then try Preview again.';
+  });
+  // Unlock during a gesture so a long-running action can sound when it finishes.
+  document.addEventListener('pointerdown', () => { void completionSounds.unlock(); }, { capture: true, passive: true });
+  document.addEventListener('keydown', () => { void completionSounds.unlock(); }, { capture: true });
+}
+
+// Collapsible sections: view preferences only, separate from project contents.
+let collapsibleSectionsInitialized = false;
+
+function revealSection(target) {
+  const element = typeof target === 'string' ? document.getElementById(target.replace(/^#/, '')) : target;
+  const ancestors = [];
+  for (let node = element; node; node = node.parentElement) {
+    if (node.tagName?.toLowerCase() === 'details') ancestors.push(node);
+  }
+  // Open outer containers first; functional hidden/disabled state stays intact.
+  for (const section of ancestors.reverse()) section.open = true;
+  return element || null;
+}
+
+function focusSection(target, options) {
+  const element = revealSection(target);
+  element?.focus?.(options);
+  return element;
+}
+
+function initializeCollapsibleSections() {
+  if (collapsibleSectionsInitialized || typeof document.querySelectorAll !== 'function') return;
+  collapsibleSectionsInitialized = true;
+  const storageKey = 'prompt-studio:sections:v1';
+  const sections = new Map();
+  for (const section of document.querySelectorAll('details[data-collapse-key]')) {
+    const key = section.dataset.collapseKey;
+    if (sections.size >= 64 || typeof key !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/i.test(key) || sections.has(key)) continue;
+    sections.set(key, section);
+  }
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    const saved = raw && raw.length <= 8192 ? JSON.parse(raw) : null;
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      for (const [key, section] of sections) {
+        if (Object.hasOwn(saved, key) && typeof saved[key] === 'boolean') section.open = saved[key];
+      }
+    }
+  } catch { /* Unavailable or damaged storage leaves the HTML defaults usable. */ }
+  const persist = () => {
+    const state = Object.fromEntries([...sections].map(([key, section]) => [key, Boolean(section.open)]));
+    try { window.localStorage.setItem(storageKey, JSON.stringify(state)); } catch { /* Keep this page's current layout. */ }
+  };
+  for (const section of sections.values()) {
+    section.addEventListener('toggle', () => {
+      if (!section.open && section.contains?.(document.activeElement)) {
+        const summary = [...section.children].find(child => child.tagName?.toLowerCase() === 'summary');
+        if (summary && !summary.contains?.(document.activeElement)) summary.focus({ preventScroll: true });
+      }
+      persist();
+    });
+  }
+  // Native constraint validation may focus controls inside a closed section.
+  document.addEventListener('invalid', event => revealSection(event.target), { capture: true });
+  for (const link of document.querySelectorAll('a[href="#prompt"]')) {
+    link.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button > 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const prompt = document.getElementById('prompt');
+      if (!prompt) return;
+      event.preventDefault();
+      focusSection(prompt);
+    });
+  }
+}
+
+initializeCollapsibleSections();
+// End collapsible section controller.
+
+initializeCompletionSoundControls();
+initializeWorkspaceSplit();
 renderCharacterVoices();
 updateMode();
 updateConnectionHints();
 updateCounts();
 loadStatus();
+refreshSavedProjects().catch(error => projectStatus(error.message || 'Browser storage is unavailable. Use Export file to keep your project.', true));
