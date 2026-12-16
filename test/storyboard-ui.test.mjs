@@ -2,12 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
-import { createTimelineEditor } from '../public/timeline-editor.js';
-import * as projects from '../projects.mjs';
-import { numberAssets, serializeAssets, MAX_ASSETS, MAX_ASSET_DESCRIPTION_LENGTH, MAX_REFERENCE_NOTES_LENGTH } from '../assets.mjs';
-import { VOICE_PRESETS, VOICE_GROUPS, MAX_CHARACTER_VOICES, MAX_VOICE_DESCRIPTION_LENGTH, MAX_CHARACTER_NAME_LENGTH } from '../voices.mjs';
+import { VOICE_PRESETS } from '../voices.mjs';
+import { appModules, appSource as source } from './app-source.mjs';
 
-const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import \{[^}]+\} from '\/(?:(?:assets|voices|projects|project-store)\.mjs|(?:timeline-editor|completion-sounds)\.js)';\s*/gm, '');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 
 // Execute shipped event handlers against a small DOM with deferred synthetic API responses.
@@ -57,8 +54,8 @@ async function createUI(providerKind = 'ollama', { clipboardAvailable = true, av
   const clearUITimeout = timer => virtualClock ? scheduled.delete(timer) : clearTimeout(timer);
   let copied = '';
   const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async () => data });
-  const context = createContext({ createTimelineEditor, createCompletionSounds,
-    ...projects, listSavedProjects: async () => [], saveSavedProject: async () => { throw new Error('Unexpected project save'); }, readSavedProject: async () => { throw new Error('Unexpected project open'); },
+  const context = createContext({ ...appModules, createCompletionSounds,
+    listSavedProjects: async () => [], saveSavedProject: async () => { throw new Error('Unexpected project save'); }, readSavedProject: async () => { throw new Error('Unexpected project open'); },
     document: { getElementById: get, addEventListener() {}, createElement: element, body: { append() {} },
       execCommand(command) { if (command !== 'copy' || !selected) return false; copied = selected.value; return true; } },
     window: {}, navigator: { clipboard: clipboardAvailable ? { writeText: async (text) => { copied = text; } } : undefined },
@@ -67,8 +64,6 @@ async function createUI(providerKind = 'ollama', { clipboardAvailable = true, av
       static revokeObjectURL(url) { blobs.delete(url); }
     }, Blob, AbortController, TextDecoder, clearTimeout: clearUITimeout,
     Date: virtualClock ? class extends Date { static now() { return now; } } : Date,
-    numberAssets, serializeAssets, MAX_ASSETS, MAX_ASSET_DESCRIPTION_LENGTH, MAX_REFERENCE_NOTES_LENGTH,
-    VOICE_PRESETS, VOICE_GROUPS, MAX_CHARACTER_VOICES, MAX_VOICE_DESCRIPTION_LENGTH, MAX_CHARACTER_NAME_LENGTH,
     setTimeout(fn, ms) {
       timeouts.push(ms);
       if (virtualClock) { const id = ++timerId; scheduled.set(id, { fn, at: now + ms }); return id; }
@@ -881,16 +876,14 @@ test('Fluff up is discoverable beside the brief while faithful remains the defau
   const ui = await createUI();
   const select = html.match(/<select id="creativity"[^>]*>([\s\S]*?)<\/select>/)?.[1];
   assert.ok(select);
-  assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['literal', 'faithful', 'enrich', 'fluff']);
-  assert.match(select, /<option value="faithful" selected>/, 'Adding the first option must not change the native default');
-  assert.match(select, /Verbatim — split and time only/);
+  assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), ['faithful', 'enrich', 'fluff', 'literal']);
+  assert.match(select, /<option value="faithful" selected>/);
+  assert.match(select, /Verbatim, my exact words/);
   assert.equal(ui.get('creativity').value, 'faithful');
-  assert.ok(html.indexOf('id="creativity"') < html.indexOf('id="more-options"'), 'Creative freedom is outside the collapsed options');
+  assert.ok(html.indexOf('id="creativity"') < html.indexOf('id="prompt"'), 'The writing style is always in view');
   assert.match(html, /aria-describedby="creativity-help"/);
-  assert.match(html, /expands your idea first, then formats it for H3/);
-  assert.match(html, /two AI passes when you format/);
-  assert.match(html, /follows your script changes above and preserves everything else/);
-  assert.match(html, /without adding unrequested plot, characters, or dialogue/);
+  ui.set('creativity', 'fluff', 'input');
+  assert.match(ui.get('creativity-help').textContent, /expands your idea first.*two AI passes.*no new plot, characters or dialogue/);
   assert.equal(ui.requests.length, 0);
 });
 
@@ -909,11 +902,9 @@ test('Verbatim preserves inactive rewrite instructions and sends the untouched s
     assert.equal(ui.get('rewrite-instructions').disabled, true);
     assert.equal(ui.get('timing').disabled, true);
     assert.equal(ui.get('timing').value, 'natural');
-    assert.match(ui.get('timing-help').textContent, /always adds timing ranges.*preference is kept/);
+    assert.match(ui.get('timing-help').textContent, /always adds timing ranges.*times you wrote stay/);
     assert.equal(ui.get('rewrite-instructions').value, '  Make it more dramatic.  ');
-    assert.match(ui.get('creativity-help').textContent, /wording unchanged/);
-    assert.match(ui.get('creativity-help').textContent, /H3 fields and timed chunks/);
-    assert.match(ui.get('creativity-help').textContent, /Missing times are estimates.*source times stay protected/);
+    assert.match(ui.get('creativity-help').textContent, /wording unchanged.*only splits and times it.*Missing times are estimates/);
     assert.match(ui.get('rewrite-instructions-help').textContent, /inactive.*instructions stay/i);
     assert.equal(ui.requests.length, 0);
     const pending = ui.generate();
@@ -1163,7 +1154,7 @@ test('old storyboard reports and paste settings remain attached to their script 
   ui.set('chunk-count', '2', 'input');
   assert.equal(ui.get('paste-seconds-per-chunk').textContent, '10');
   assert.equal(ui.get('paste-chunk-count').textContent, '4');
-  assert.match(ui.get('storyboard-settings-note').textContent, /last generated script/);
+  assert.match(ui.get('storyboard-settings-note').textContent, /belong to the script shown here/);
   assert.match(ui.get('storyboard-report-status').textContent, /changed/);
   pending = ui.generate();
   ui.finish(1, { error: 'Synthetic provider failure' }, false); await pending;
@@ -1307,9 +1298,8 @@ test('an empty continuity value remains valid for script-only results and succes
 
 test('rewrite instructions are visible beneath the script and reach both output formats without changing the original', async () => {
   assert.ok(html.indexOf('id="rewrite-instructions"') > html.indexOf('id="prompt"'));
-  assert.ok(html.indexOf('id="rewrite-instructions"') < html.indexOf('id="creativity"'));
   assert.match(html, /id="rewrite-instructions"[^>]*maxlength="6000"/);
-  assert.match(html, /Your original script stays unchanged/);
+  assert.match(html, /Your brief stays as you wrote it/);
   for (const format of ['h3', 'storyboard']) {
     const ui = await createUI();
     const original = 'A ceramic fox waits by a doorway.';
@@ -1567,9 +1557,12 @@ test('a stalled generation stream still times out after thirty minutes and clean
   assert.equal(ui.get('output').value, 'Previous output.');
   assert.equal(ui.get('generation-progress').dataset.state, 'error');
   assert.equal(ui.get('generation-progress-wait').hidden, true);
-  assert.equal(ui.pendingTimers(), 0);
   assert.deepEqual(ui.sounds.events, ['error']);
   assert.equal(ui.requests.length, 1);
+  ui.advance(1000); await settleStream();
+  assert.equal(ui.requests.at(-1).path, '/api/validate', 'Only the check of the unchecked draft was still waiting');
+  ui.finish(1, valid); await settleStream();
+  assert.equal(ui.pendingTimers(), 0);
 });
 
 test('completed first drafts explain skipped, failed, or unhelpful automatic corrections accurately', async () => {
@@ -1816,5 +1809,8 @@ test('a failed storyboard formatting correction preserves both previous outputs 
   assert.equal(ui.get('generate-button').disabled, false);
   assert.deepEqual(ui.sounds.events, ['error']);
   assert.equal(ui.requests.length, 1);
+  ui.advance(1000); await settleStream();
+  assert.equal(ui.requests.at(-1).path, '/api/validate', 'Only the check of the unchecked draft was still waiting');
+  ui.finish(1, valid); await settleStream();
   assert.equal(ui.pendingTimers(), 0);
 });

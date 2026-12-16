@@ -8,7 +8,7 @@ const start = app.indexOf('// Collapsible sections: view preferences only, separ
 const end = app.indexOf('// End collapsible section controller.', start);
 assert.ok(start >= 0 && end > start);
 const controller = app.slice(start, end);
-const storageKey = 'prompt-studio:sections:v1';
+const storageKey = 'prompt-studio:sections:v2';
 
 function createUI({ stored = null, unavailable = false, writeFailure = false, count = 3 } = {}) {
   const writes = [], reads = [], focusCalls = [];
@@ -46,11 +46,17 @@ function createUI({ stored = null, unavailable = false, writeFailure = false, co
   const result = element('textarea', 'output-text'); result.value = 'Keep my current result.'; output.append(result);
   const conditional = element('input', 'conditional'); conditional.hidden = true; conditional.disabled = true; inner.append(conditional);
   const skip = element('a', 'skip');
+  const dialog = element('dialog', 'settings'); dialog.open = false;
+  Object.assign(dialog, { showModal() { this.open = true; }, close() { this.open = false; } });
+  const key = element('input', 'api-key'); dialog.append(key);
+  const dialogs = [dialog];
+  const pane = element('section', 'output-panel'); pane.append(output);
   const sections = [outer, inner, output];
   for (let index = 3; index < count; index++) sections.push(section(`extra-${index}`));
   document.querySelectorAll = selector => {
     if (selector === 'details[data-collapse-key]') return sections;
     if (selector === 'a[href="#prompt"]') return [skip];
+    if (selector === 'dialog[open]') return dialogs.filter(dialog => dialog.open);
     assert.fail(`Unexpected selector: ${selector}`);
   };
   let storage = stored;
@@ -61,7 +67,7 @@ function createUI({ stored = null, unavailable = false, writeFailure = false, co
   const context = createContext({ document, window: { localStorage } });
   runInContext(controller, context);
   return {
-    outer, inner, output, prompt, settings, result, conditional, skip, sections, context, document,
+    outer, inner, output, prompt, dialog, key, settings, result, conditional, skip, sections, context, document,
     writes, reads, listeners, focusCalls, storage: () => storage,
     toggle(node, open) { node.open = open; node.dispatch('toggle'); },
     invalid(node) { for (const entry of listeners.get('invalid') || []) entry.handler({ target: node }); },
@@ -178,4 +184,12 @@ test('controller safely skips existing lightweight DOM harnesses without querySe
   const context = createContext({ document: {} });
   assert.doesNotThrow(() => runInContext(controller, context));
   assert.doesNotThrow(() => context.initializeCollapsibleSections());
+});
+
+test('revealing opens the dialog something lives in, closes one that covers it, and shows its side on narrow screens', () => {
+  const ui = createUI(); ui.document.body = { dataset: { pane: 'brief' } };
+  runInContext("focusSection('api-key')", ui.context);
+  assert.equal(ui.dialog.open, true); assert.equal(ui.document.activeElement, ui.key); assert.equal(ui.document.body.dataset.pane, 'brief');
+  runInContext("focusSection('output-text')", ui.context);
+  assert.equal(ui.dialog.open, false, 'A modal dialog would cover the text'); assert.equal(ui.output.open, true); assert.equal(ui.document.body.dataset.pane, 'result');
 });

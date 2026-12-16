@@ -7,7 +7,7 @@ function fixture() {
     type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.7.0', name: 'Fern scene',
     fields: {
       rewriteInstructions: '  Add a slow camera push-in.\nKeep the ending.  ',
-      prompt: '  A robot waters a fern.\nThen it smiles.  ', mode: 't2v', duration: '', outputFormat: 'h3', timing: 'natural',
+      prompt: '  A robot waters a fern.\nThen it smiles.  ', mode: 't2v', duration: '', outputFormat: 'h3', targetModel: 'pixverse', timing: 'natural',
       secondsPerChunk: '9.125', chunkCount: '', creativity: 'fluff', audio: 'silent', music: 'none',
       exactText: 'Ready.\n Keep spaces. ', assetNewType: 'video',
     },
@@ -25,7 +25,7 @@ function fixture() {
       duration: null, timing: null, creativity: null,
       output: '[chunk 1]\n  Edited script.\n', sharedContinuity: '  Keep shared wording.\n',
       outputFormat: 'storyboard', mode: 'reference', storyboardSettings: { secondsPerChunk: 9.125, chunkCount: 6 },
-      report: '  Original report.\n',
+      report: '  Original report.\n', formats: { model: 'seedance', edits: [{ model: 'happywan', texts: [' My own wording.\n', ''] }] },
     },
     media: [{
       assetId: 'asset-9', name: 'Fern picture.png', mimeType: 'image/png', lastModified: 12345,
@@ -212,6 +212,20 @@ test('legacy project files default missing rewrite instructions without changing
   assert.equal(restored.fields.rewriteInstructions, '');
   const { rewriteInstructions, ...legacyFields } = restored.fields;
   assert.deepEqual(legacyFields, oldProject.fields);
+});
+
+test('projects from before the other video models open as what they were', () => {
+  for (const outputFormat of ['h3', 'storyboard']) {
+    const raw = fixture(); raw.fields.outputFormat = outputFormat; delete raw.fields.targetModel; delete raw.result.formats;
+    const restored = parseProject(JSON.stringify(raw));
+    assert.equal(restored.fields.targetModel, outputFormat); assert.deepEqual(restored.result.formats, { model: 'h3', edits: [] });
+  }
+});
+
+test('unknown video models and malformed edited versions are refused', () => {
+  const bad = change => { const raw = fixture(); change(raw); assert.throws(() => validateProject(raw), /video model|model version|edited/i); };
+  bad(raw => { raw.fields.targetModel = 'sora'; }); bad(raw => { raw.result.formats.model = 'storyboard'; }); bad(raw => { raw.result.formats.edits[0].model = 'sora'; });
+  bad(raw => { raw.result.formats.edits.push(raw.result.formats.edits[0]); }); bad(raw => { raw.result.formats.edits[0].texts = 'text'; }); bad(raw => { raw.result.formats.edits[0].texts = ['x'.repeat(100001)]; });
 });
 
 test('saved rewrite instructions retain exact text and reject invalid types and excess length', () => {

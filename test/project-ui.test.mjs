@@ -2,12 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
-import { createTimelineEditor } from '../public/timeline-editor.js';
-import * as assetsModule from '../assets.mjs';
+import { appModules, appSource as source } from './app-source.mjs';
 import * as voicesModule from '../voices.mjs';
-import * as projectsModule from '../projects.mjs';
 
-const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8')).replace(/^import \{[^}]+\} from '\/(?:(?:assets|voices|projects|project-store)\.mjs|(?:timeline-editor|completion-sounds)\.js)';\s*/gm, '');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
 const nodes = node => [node, ...node.children.flatMap(nodes)];
@@ -111,8 +108,7 @@ async function createUI({ store = library(), available = true, videoDuration = 1
   for (const [id, value] of Object.entries({ 'output-format': 'h3', timing: 'cued', 'seconds-per-chunk': '10', 'chunk-count': '4', mode: 't2v', duration: '5', creativity: 'faithful', audio: 'natural', music: 'auto', 'connection-kind': 'ollama', 'asset-new-type': 'picture' })) get(id).value = value;
   for (const id of ['example-confirmation', 'asset-review', 'storyboard-report-section', 'project-confirmation', 'video-summary-preview', 'voice-suggestions']) get(id).hidden = true;
   const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async () => data });
-  const context = createContext({ createTimelineEditor, createCompletionSounds,
-    ...assetsModule, ...voicesModule, ...projectsModule,
+  const context = createContext({ ...appModules, createCompletionSounds,
     listSavedProjects: store.listSavedProjects.bind(store), saveSavedProject: store.saveSavedProject.bind(store), readSavedProject: store.readSavedProject.bind(store),
     duplicateSavedProject: store.duplicateSavedProject.bind(store), deleteSavedProject: store.deleteSavedProject.bind(store),
     document: { getElementById: get, createElement: element, addEventListener() {}, removeEventListener() {}, body: { append() {} },
@@ -377,7 +373,7 @@ test('storyboard output retains its own format and timeline after the next scene
   assert.equal(restored.get('output-format').value, 'h3');
   assert.equal(restored.get('mode').value, 't2v');
   assert.equal(restored.get('timing').value, 'natural');
-  assert.equal(restored.get('output-heading').textContent, 'Your storyboard inputs');
+  assert.equal(restored.get('output-heading').textContent, 'Storyboard');
   assert.equal(restored.get('shared-continuity-output').value, 'Robot in warm light.');
   assert.equal(restored.get('storyboard-report').textContent, 'Timeline: two clips.');
   assert.equal(restored.get('paste-seconds-per-chunk').textContent, '8');
@@ -580,26 +576,28 @@ test('Verbatim drafts and retained result creativity survive saves, exports, and
   legacy.finish(0, valid); await legacyCheck;
 });
 
-test('choosing Verbatim during a staged manual timeline blocks mutation without discarding the draft', async () => {
+test('choosing Verbatim for the next generation leaves the timeline of the script on screen alone', async () => {
   const ui = await createUI();
   ui.set('prompt', 'A robot waves and bows.'); ui.set('output', timelineH3);
-  ui.click('timeline-view-button'); ui.set('timeline-beat-duration', '3', 'change');
-  assert.equal(ui.get('project-save').disabled, true);
+  ui.click('timeline-view-button'); retimeFirst(ui, '3');
+  assert.match(ui.get('output').value, /From 0 to 3\.000 seconds, it waves/);
+  const edited = ui.get('output').value;
   ui.set('creativity', 'literal');
-  assert.equal(ui.get('timeline-apply').disabled, true);
-  ui.click('timeline-apply');
-  assert.equal(ui.get('output').value, timelineH3);
-  assert.equal(ui.get('project-save').disabled, true, 'The staged draft is still pending');
-  assert.equal(ui.requests.length, 0);
-  assert.equal(ui.get('timeline-discard').disabled, false);
-  ui.click('timeline-discard');
-  assert.equal(ui.get('project-save').disabled, false);
-  assert.equal(ui.get('output').value, timelineH3);
+  assert.equal(ui.get('output').value, edited); assert.equal(ui.get('output-timeline-view').hidden, false);
+  retimeFirst(ui, '2.5'); assert.match(ui.get('output').value, /From 0 to 2\.500 seconds, it waves/, 'The script on screen was not made by Verbatim');
+  assert.equal(ui.get('project-save').disabled, false); assert.equal(ui.requests.length, 0);
 });
 
 const timelineH3 = 'integrated_multimodal_description:\n[Shot 1] A robot stands in a room. From 0 to 2 seconds, it waves. From 2 to 5 seconds, it bows.\n\noverall_soundscape:\nQuiet room tone.\n\nnon_diegetic_music:\nN/A';
 const nextTask = () => new Promise(setImmediate);
-const timelineRanges = ui => nodes(ui.get('timeline-tracks')).filter(node => node.className === 'timeline-track-range').map(node => node.textContent);
+const timelineRanges = ui => nodes(ui.get('timeline-tracks')).filter(node => node.className === 'timeline-range').map(node => node.textContent);
+// Give the first action a new end time, as typing it into its field does.
+function retimeFirst(ui, end) {
+  const select = nodes(ui.get('timeline-tracks')).find(node => node.id?.startsWith('timeline-select-'));
+  select.listeners.click?.();
+  const field = nodes(ui.get('timeline-inspector')).find(node => node.id === 'timeline-beat-end');
+  field.value = end; field.listeners.change();
+}
 const repairIssues = { errors: ['A format field needs fixing.'], warnings: ['Review the ending.'] };
 const repairResponse = (extras = {}) => ({
   text: 'A repaired result.', validation: valid, previousValidation: repairIssues,
@@ -769,27 +767,24 @@ test('pending AI repair blocks project replacement and save/export handlers unti
   assert.equal(ui.get('output').value, 'Current output.');
 });
 
-test('pending timeline edits block AI repair and its undo without replacing the staged or current script', async () => {
+test('timeline changes, AI fixes and their undo follow each other without losing anything', async () => {
   const ui = await createUI();
   ui.set('prompt', 'A robot waves and bows.'); ui.set('output', timelineH3);
+  ui.click('timeline-view-button'); retimeFirst(ui, '3');
+  const retimed = ui.get('output').value; assert.match(retimed, /From 0 to 3\.000 seconds/);
   await checkForRepair(ui);
-  ui.click('timeline-view-button'); ui.set('timeline-beat-duration', '3', 'change');
-  assert.equal(ui.get('repair-button').disabled, true);
-  await ui.click('repair-button');
-  assert.equal(ui.requests.length, 1);
-  assert.equal(ui.get('output').value, timelineH3);
-  ui.click('timeline-discard');
-  assert.equal(ui.get('repair-button').disabled, false);
   const pending = ui.click('repair-button');
-  const repaired = timelineH3.replace('Quiet room tone.', 'Soft workshop room tone.');
+  retimeFirst(ui, '1'); assert.equal(ui.get('output').value, retimed, 'A fix in progress locks the timeline');
+  const repaired = retimed.replace('Quiet room tone.', 'Soft workshop room tone.');
   ui.finish(1, repairResponse({ text: repaired })); await pending;
-  ui.click('timeline-view-button'); ui.set('timeline-beat-duration', '3', 'change');
-  assert.equal(ui.get('repair-undo').disabled, true);
-  await ui.click('repair-undo');
-  assert.equal(ui.get('output').value, repaired, 'Undo cannot silently discard the staged timeline');
+  assert.equal(ui.get('output').value, repaired); assert.equal(ui.get('output-timeline-view').hidden, false, 'The timeline stays open and shows the fixed script');
+  retimeFirst(ui, '1.5'); assert.match(ui.get('output').value, /From 0 to 1\.500 seconds, it waves[\s\S]*Soft workshop/);
+  ui.click('result-undo'); assert.equal(ui.get('output').value, repaired);
+  ui.click('result-undo'); assert.equal(ui.get('output').value, retimed);
+  ui.click('result-undo'); assert.equal(ui.get('output').value, timelineH3);
+  assert.equal(ui.get('result-undo').disabled, true);
+  ui.click('result-redo'); ui.click('result-redo'); assert.equal(ui.get('output').value, repaired);
   assert.equal(ui.requests.length, 2);
-  ui.click('timeline-discard'); await ui.click('repair-undo');
-  assert.equal(ui.get('output').value, timelineH3);
 });
 
 test('project reads and media analysis also block the AI repair event handler', async () => {
@@ -813,27 +808,30 @@ test('project reads and media analysis also block the AI repair event handler', 
   ui.finish(ui.requests.length - 1, { description: 'Synthetic robot.', warnings: [] }); await analyzing;
 });
 
-test('timeline completion sounds only after changed Apply, never opening, no-op, Discard, or stale Apply', async () => {
+test('timeline changes are silent and take effect at once', async () => {
   const ui = await createUI();
   ui.set('completion-sound', 'arcade', 'change');
   ui.set('output', timelineH3);
-  ui.click('timeline-view-button'); ui.click('timeline-apply');
-  assert.equal(ui.sounds.calls, 0, 'No-op Apply is silent');
-  ui.click('timeline-view-button'); ui.set('timeline-beat-duration', '3', 'change'); ui.click('timeline-discard');
-  assert.equal(ui.sounds.calls, 0, 'Discard is silent');
-  ui.click('timeline-view-button'); ui.set('timeline-beat-duration', '3', 'change');
-  ui.get('output').value = timelineH3 + '\n';
-  ui.click('timeline-apply');
+  ui.click('timeline-view-button'); ui.click('script-view-button'); assert.equal(ui.get('output').value, timelineH3, 'Looking changes nothing');
+  ui.click('timeline-view-button'); retimeFirst(ui, '3');
+  assert.match(ui.get('output').value, /From 3\.000 to 5 seconds, it bows/, 'The action touching it followed');
+  ui.get('output').value = timelineH3 + '\n'; retimeFirst(ui, '4');
   assert.match(ui.get('timeline-status').textContent, /script changed/i);
-  assert.equal(ui.sounds.calls, 0, 'Refusing stale edits is silent');
-  ui.click('timeline-discard');
-  ui.click('timeline-view-button'); ui.set('timeline-beat-duration', '3', 'change'); ui.click('timeline-apply');
-  await nextTask();
-  assert.deepEqual(ui.sounds.completed, ['arcade']);
-  assert.equal(ui.sounds.calls, 1);
-  assert.equal(ui.requests.length, 1); assert.equal(ui.requests[0].path, '/api/validate');
-  ui.finish(0, valid); await nextTask();
-  assert.equal(ui.sounds.calls, 1, 'The follow-up format check must not play a second cue');
+  assert.equal(ui.get('output').value, timelineH3 + '\n', 'A timeline read from an older script never overwrites the newer one');
+  retimeFirst(ui, '4'); assert.match(ui.get('output').value, /From 0 to 4\.000 seconds/);
+  assert.equal(ui.sounds.calls, 0);
+});
+
+test('a change is checked by itself a moment later without locking the page', async () => {
+  const ui = await createUI();
+  ui.set('prompt', 'A robot waves and bows.'); ui.set('output', timelineH3);
+  ui.click('timeline-view-button'); retimeFirst(ui, '3');
+  assert.equal(ui.requests.length, 0); assert.equal(ui.get('validation-title').textContent, 'Changes need a check');
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(ui.requests.length, 1); assert.equal(ui.requests[0].path, '/api/validate'); assert.equal(ui.requests[0].input.text, ui.get('output').value);
+  for (const id of ['generate-button', 'project-save', 'copy-button', 'result-undo']) assert.equal(ui.get(id).disabled, false, id);
+  ui.finish(0, valid); await nextTask(); assert.equal(ui.get('validation-title').textContent, 'Structural checks passed');
+  await new Promise(resolve => setTimeout(resolve, 1000)); assert.equal(ui.requests.length, 1, 'One check is enough');
 });
 
 test('collapsing every section preserves project cleanliness, scene exports, and selected connection', async () => {
@@ -846,7 +844,7 @@ test('collapsing every section preserves project cleanliness, scene exports, and
   assert.equal(ui.beforeUnload(), false);
   const before = await ui.export();
   const connectionBefore = ['connection-kind', 'connection-url', 'connection-model'].map(id => ui.get(id).value);
-  assert.ok(ui.sections.length >= 10, 'Exercise the actual collapsible markup');
+  assert.ok(ui.sections.length >= 5, 'Exercise the actual collapsible markup');
   for (const section of ui.sections) {
     section.open = !section.open;
     section.listeners.toggle();
@@ -856,7 +854,7 @@ test('collapsing every section preserves project cleanliness, scene exports, and
   assert.deepEqual(['connection-kind', 'connection-url', 'connection-model'].map(id => ui.get(id).value), connectionBefore);
   assert.equal(ui.store.records.size, 1);
   assert.equal(ui.requests.length, 0);
-  const preference = ui.sectionPreferences.get('prompt-studio:sections:v1');
+  const preference = ui.sectionPreferences.get('prompt-studio:sections:v2');
   assert.equal(Object.keys(JSON.parse(preference)).length, ui.sections.length);
   assert.doesNotMatch(preference, /red robot|ending|editable output|fixture-model/);
 });
@@ -882,7 +880,7 @@ test('completion-sound preferences stay outside scene edits and portable project
   assert.equal(ui.sounds.calls, 0, 'Saving, exporting and opening are outside the requested completion cues');
 });
 
-test('generated timing stays separate from the next draft, pending edits block project actions, and Apply saves the correct duration', async () => {
+test('generated timing stays separate from the next draft, and a timeline change is saved with the result it belongs to', async () => {
   const ui = await createUI();
   ui.set('project-name', 'Five second take'); ui.set('prompt', 'A robot waves and bows.');
   ui.set('rewrite-instructions', 'Keep the workshop setting.');
@@ -891,83 +889,55 @@ test('generated timing stays separate from the next draft, pending edits block p
   ui.finish(0, { text: timelineH3, validation: valid }); await generating;
   ui.set('duration', '12');
   await ui.click('project-save');
-  const id = ui.get('project-saved').value;
-  const originalSaved = clone(ui.store.records.get(id));
   assert.equal(ui.beforeUnload(), false);
   ui.click('timeline-view-button');
-  assert.deepEqual(timelineRanges(ui), ['0s–5s'], 'Timeline follows the displayed result, not the next twelve-second draft');
-  ui.set('timeline-beat-duration', '3', 'change');
-  assert.equal(ui.get('output').value, timelineH3, 'Staging never modifies the script');
-  assert.equal(ui.beforeUnload(), true, 'Staged edits also protect a previously saved workspace');
-  for (const action of ['generate-button', 'project-save', 'project-save-copy', 'project-export', 'project-open', 'project-import']) assert.equal(ui.get(action).disabled, true, action);
-  await ui.generate();
-  await ui.click('project-save'); await ui.click('project-save-copy');
-  await ui.click('project-export'); await ui.click('project-open');
-  await ui.import({ ...originalSaved, name: 'Incoming project' });
-  assert.equal(ui.requests.length, 1, 'Programmatic Generate cannot bypass the pending-edit gate');
-  assert.equal(ui.downloads.length, 0, 'Programmatic Export cannot omit unapplied edits');
-  assert.equal(ui.store.records.size, 1);
-  assert.deepEqual(ui.store.records.get(id), originalSaved, 'Save leaves the stored project intact while edits are pending');
-  assert.equal(ui.get('project-confirmation').hidden, true);
-  assert.equal(ui.get('project-name').value, 'Five second take');
-  ui.click('script-view-button');
-  assert.equal(ui.get('output-timeline-view').hidden, false);
-  assert.match(ui.get('timeline-status').textContent, /Apply.*Discard/);
-  ui.click('timeline-apply');
-  await nextTask();
-  assert.equal(ui.get('output-timeline-view').hidden, true);
-  assert.equal(ui.get('output-script-view').hidden, false);
-  assert.match(ui.get('output').value, /From 0\.000 to 3\.000 seconds, it waves/);
-  assert.match(ui.get('output').value, /From 3\.000 to 5\.000 seconds, it bows/);
+  assert.deepEqual(timelineRanges(ui), ['0–5 s'], 'The timeline follows the result on screen, not the next twelve-second draft');
+  retimeFirst(ui, '3');
+  assert.match(ui.get('output').value, /From 0 to 3\.000 seconds, it waves/);
+  assert.match(ui.get('output').value, /From 3\.000 to 5 seconds, it bows/);
+  assert.equal(ui.get('project-status').textContent.includes('Unsaved changes'), true); assert.equal(ui.beforeUnload(), true);
+  for (const action of ['generate-button', 'project-save', 'project-save-copy', 'project-export', 'project-open', 'project-import']) assert.equal(ui.get(action).disabled, false, action);
   assert.equal(ui.get('prompt').value, 'A robot waves and bows.');
   assert.equal(ui.get('rewrite-instructions').value, 'Keep the workshop setting.');
   assert.equal(ui.get('duration').value, '12');
-  assert.equal(ui.beforeUnload(), true, 'Applied script changes need saving after the timeline closes');
-  assert.equal(ui.requests.length, 2);
-  assert.equal(ui.requests[1].path, '/api/validate');
-  assert.equal(ui.requests[1].input.duration, 5);
-  assert.equal(ui.requests[1].input.text, ui.get('output').value);
-  assert.equal(ui.get('project-save').disabled, true, 'Automatic checking finishes before save');
-  ui.finish(1, valid); await nextTask();
-  assert.equal(ui.get('project-save').disabled, false);
+  ui.set('timeline-length', '10', 'change');
+  assert.match(ui.get('output').value, /From 6\.000 to 10\.000 seconds, it bows/, 'A new clip length stretches the actions');
   const exported = await ui.export();
-  assert.equal(exported.result.duration, 5);
-  assert.equal(exported.fields.duration, '12');
+  assert.equal(exported.result.duration, 10); assert.equal(exported.fields.duration, '12');
   assert.equal(exported.result.output, ui.get('output').value);
-  assert.equal(ui.requests.filter(request => request.path === '/api/rewrite').length, 1, 'Timeline Apply uses no inference');
+  ui.click('result-undo'); assert.equal((await ui.export()).result.duration, 5, 'Undo brings back the length with the times');
+  assert.equal(ui.requests.length, 1, 'None of this uses the AI');
 });
 
-test('retained storyboard timeline and Apply recheck use the saved plan after the next chunk plan changes', async () => {
+test('a storyboard is timed and checked by the plan it was made with after the next plan changes', async () => {
   const ui = await createUI();
   ui.set('prompt', 'A robot waves, then bows.');
   ui.set('output-format', 'storyboard', 'change');
   ui.set('seconds-per-chunk', '8'); ui.set('chunk-count', '2');
   addAsset(ui, 'picture', 'The ceramic robot appearance.');
-  const script = '[chunk 1]\ndetailed_description:\n[Shot 1] A robot stands in a room. From 0 to 2 seconds, it waves. From 2 to 8 seconds, it bows.\n\noverall_soundscape:\nRoom tone.\n\nnon_diegetic_music:\nN/A\n\n[chunk 2]\ndetailed_description:\n[Shot 1] The robot remains in the room. From 1 to 4 seconds, it sits. From 4 to 8 seconds, it rests.\n\noverall_soundscape:\nRoom tone.\n\nnon_diegetic_music:\nN/A';
+  const script = '[chunk 1]\ndetailed_description:\n[Shot 1] A robot stands in a room. From 0 to 2 seconds, it waves. From 2 to 8 seconds, it bows.\n\noverall_soundscape:\nRoom tone.\n\nnon_diegetic_music:\nN/A\n\n[chunk 2]\ndetailed_description:\n[Shot 1] The robot remains in the room. From 1 to 4 seconds, it looks up.\n\noverall_soundscape:\nRoom tone.\n\nnon_diegetic_music:\nN/A';
   const generating = ui.generate();
   ui.finish(0, { text: '[shared]\nA ceramic robot.\n' + script, storyboardInputs: { shared_continuity: 'A ceramic robot.', script }, storyboardReport: 'Two eight-second chunks.', validation: valid });
   await generating;
   ui.set('seconds-per-chunk', '12'); ui.set('chunk-count', '4');
   ui.click('timeline-view-button');
-  assert.deepEqual(timelineRanges(ui), ['0s–8s', '0.92s–8s']);
-  ui.set('timeline-beat-duration', '3', 'change');
-  ui.click('timeline-apply'); await nextTask();
-  assert.equal(ui.requests.length, 2);
-  assert.equal(ui.requests[1].path, '/api/validate');
+  const [first, second] = timelineRanges(ui); assert.match(first, /^0–8(\.\d+)? s$/); assert.match(second, /^8(\.\d+)?–15(\.\d+)? s$/, 'Times follow the whole video');
+  retimeFirst(ui, '3');
+  const pending = ui.click('validate-button');
   assert.equal(ui.requests[1].input.outputFormat, 'storyboard');
   assert.deepEqual(ui.requests[1].input.storyboard, { secondsPerChunk: 8, chunkCount: 2 });
   assert.equal(ui.requests[1].input.storyboardInputs.shared_continuity, 'A ceramic robot.');
-  assert.match(ui.requests[1].input.storyboardInputs.script, /From 3\.000 to 8\.000 seconds, it bows/);
+  assert.match(ui.requests[1].input.storyboardInputs.script, /From 3\.000 to 8 seconds, it bows/);
+  ui.finish(1, valid); await pending;
   assert.equal(ui.get('seconds-per-chunk').value, '12'); assert.equal(ui.get('chunk-count').value, '4');
   assert.equal(ui.get('shared-continuity-output').value, 'A ceramic robot.');
-  ui.finish(1, valid); await nextTask();
   const saved = await ui.export();
   assert.deepEqual(saved.result.storyboardSettings, { secondsPerChunk: 8, chunkCount: 2 });
   assert.equal(saved.fields.secondsPerChunk, '12'); assert.equal(saved.fields.chunkCount, '4');
   assert.equal(ui.requests.filter(request => request.path === '/api/rewrite').length, 1);
 });
 
-test('applying manual output makes its timing explicit and preserves it through local save and reopening', async () => {
+test('timing a pasted script gives it a length of its own, kept through saving and reopening', async () => {
   const store = library();
   const ui = await createUI({ store });
   ui.set('project-name', 'Pasted script'); ui.set('prompt', 'Keep the original source.');
@@ -975,11 +945,8 @@ test('applying manual output makes its timing explicit and preserves it through 
   const before = await ui.export();
   assert.equal(before.result.duration, null); assert.equal(before.result.outputFormat, null);
   ui.click('timeline-view-button');
-  assert.match(nodes(ui.get('timeline-warnings')).map(node => node.textContent).join(' '), /no saved duration/);
-  ui.set('timeline-beat-duration', '2.5', 'change'); ui.click('timeline-apply'); await nextTask();
-  assert.equal(ui.requests.length, 1); assert.equal(ui.requests[0].path, '/api/validate');
-  assert.equal(ui.requests[0].input.duration, 5); assert.equal(ui.requests[0].input.mode, 'l2v');
-  ui.finish(0, valid); await nextTask();
+  assert.match(nodes(ui.get('timeline-warnings')).map(node => node.textContent).join(' '), /no saved length/);
+  retimeFirst(ui, '2.5');
   ui.set('duration', '12'); await ui.click('project-save');
   const id = ui.get('project-saved').value;
   const saved = store.records.get(id);
@@ -991,8 +958,8 @@ test('applying manual output makes its timing explicit and preserves it through 
   assert.equal(fresh.get('output').value, saved.result.output);
   assert.equal(fresh.get('duration').value, '12');
   fresh.click('timeline-view-button');
-  assert.deepEqual(timelineRanges(fresh), ['0s–5s']);
-  assert.doesNotMatch(nodes(fresh.get('timeline-warnings')).map(node => node.textContent).join(' '), /no saved duration/);
+  assert.deepEqual(timelineRanges(fresh), ['0–5 s']);
+  assert.doesNotMatch(nodes(fresh.get('timeline-warnings')).map(node => node.textContent).join(' '), /no saved length/);
   fresh.click('script-view-button');
   const exported = await fresh.export();
   assert.deepEqual(exported.result, saved.result);

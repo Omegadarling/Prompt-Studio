@@ -81,6 +81,51 @@ function newProjectId() {
   return `project-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
 }
 
+// Work in progress is kept aside by itself, so closing the page loses nothing.
+// Drafts carry a title instead of a name, which keeps them out of the project list.
+const draftKey = id => {
+  if (typeof id !== 'string' || !/^[a-z0-9-]{6,80}$/i.test(id)) throw new Error('This draft cannot be kept.');
+  return `draft:${id}`;
+};
+const DRAFT_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** Keep a draft. Its files are stored as they are, without the portable encoding. */
+export async function saveDraft(id, { project, files = [], projectId: openProject = null, dirty = true }) {
+  const validated = validateProject(project);
+  const record = { id: draftKey(id), title: validated.name.trim() || 'Untitled project', savedAt: new Date().toISOString(), project: validated, files, projectId: openProject, dirty: Boolean(dirty) };
+  return transact('readwrite', (store, done) => { store.put(record); done({ savedAt: record.savedAt }); });
+}
+
+export async function readDraft(id) {
+  const record = await transact('readonly', (store, done) => {
+    const request = store.get(draftKey(id));
+    request.onsuccess = () => done(request.result);
+  });
+  return record ? { project: validateProject(record.project), files: Array.isArray(record.files) ? record.files : [], projectId: record.projectId ?? null, dirty: Boolean(record.dirty), savedAt: record.savedAt } : null;
+}
+
+/** Drafts with unsaved work, newest first. Old ones are cleared away. */
+export async function listDrafts(now = Date.now()) {
+  const drafts = await transact('readwrite', (store, done) => {
+    const found = [], request = store.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) { done(found); return; }
+      const { id, title, savedAt, dirty } = cursor.value;
+      if (typeof id === 'string' && id.startsWith('draft:')) {
+        if (!(now - Date.parse(savedAt) < DRAFT_LIFETIME_MS)) cursor.delete();
+        else if (dirty) found.push({ id: id.slice(6), title, savedAt });
+      }
+      cursor.continue();
+    };
+  });
+  return drafts.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+}
+
+export async function deleteDraft(id) {
+  return transact('readwrite', (store, done) => { store.delete(draftKey(id)); done(); });
+}
+
 export async function listSavedProjects() {
   const entries = await transact('readonly', (store, done) => {
     const summaries = [];

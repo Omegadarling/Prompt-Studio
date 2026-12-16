@@ -2,14 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
-import { createTimelineEditor } from '../public/timeline-editor.js';
-import { createCompletionSounds } from '../public/completion-sounds.js';
-import * as projects from '../projects.mjs';
-import * as assets from '../assets.mjs';
-import * as voices from '../voices.mjs';
+import { appModules, appSource as source } from './app-source.mjs';
 
-const source = (await readFile(new URL('../public/app.js', import.meta.url), 'utf8'))
-  .replace(/^import \{[^}]+\} from '\/(?:(?:assets|voices|projects|project-store)\.mjs|(?:timeline-editor|completion-sounds)\.js)';\s*/gm, '');
 const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
 
 // Run the actual browser handlers, deferring network replies to exercise stale drafts.
@@ -28,7 +22,7 @@ async function createUI(kind = 'ollama', extra = {}) {
   const response = (data, ok = true) => ({ ok, status: ok ? 200 : 502, json: async () => data });
   const settings = { kind, baseUrl: kind === 'ollama' ? 'http://127.0.0.1:11434' : kind === 'lmstudio' ? 'http://127.0.0.1:1234' : '', model: 'saved-model', ...extra.settings };
   const context = createContext({
-    ...projects, ...assets, ...voices, createTimelineEditor, createCompletionSounds,
+    ...appModules,
     listSavedProjects: async () => [], saveSavedProject: async () => assert.fail('Unexpected project save'), readSavedProject: async () => assert.fail('Unexpected project open'),
     document: { getElementById: get, addEventListener() {}, createElement: element, body: { append() {} } },
     window: {}, navigator: {}, Blob, URL, AbortController, clearTimeout,

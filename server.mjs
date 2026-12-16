@@ -20,7 +20,7 @@ import { prepareRepair, repairPrepared } from './repair.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 const CLOUD_REWRITE_TIMEOUT_MS = 5 * 60 * 1000;
-export const VERSION = '1.30.0';
+export const VERSION = '2.0.0';
 export const APP_ID = 'minimax-h3-prompt-studio';
 const SOURCES = [
   { label: 'Base & keyframe guide', url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md' },
@@ -338,10 +338,10 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
         }
         return send(200, { app: APP_ID, version: VERSION, provider: status, settings, connectionFingerprint: fingerprint, hosting: { label: hostLabel, host: request.headers.host }, sources: SOURCES });
       }
-      const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/timeline-editor.js': ['timeline-editor.js', 'text/javascript'], '/completion-sounds.js': ['completion-sounds.js', 'text/javascript'], '/timeline.mjs': ['timeline.mjs', 'text/javascript'], '/assets.mjs': ['assets.mjs', 'text/javascript'], '/voices.mjs': ['voices.mjs', 'text/javascript'], '/projects.mjs': ['projects.mjs', 'text/javascript'], '/project-store.mjs': ['project-store.mjs', 'text/javascript'] };
+      const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/timeline-editor.js': ['timeline-editor.js', 'text/javascript'], '/completion-sounds.js': ['completion-sounds.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/model-output.js': ['model-output.js', 'text/javascript'], '/result-history.js': ['result-history.js', 'text/javascript'], '/model-formats.mjs': ['model-formats.mjs', 'text/javascript'], '/timeline.mjs': ['timeline.mjs', 'text/javascript'], '/assets.mjs': ['assets.mjs', 'text/javascript'], '/voices.mjs': ['voices.mjs', 'text/javascript'], '/projects.mjs': ['projects.mjs', 'text/javascript'], '/project-store.mjs': ['project-store.mjs', 'text/javascript'] };
       if (!files[pathname]) return send(404, { error: 'Not found.' });
       const [file, type] = files[pathname];
-      const body = await readFile(['/assets.mjs', '/voices.mjs', '/projects.mjs', '/project-store.mjs', '/timeline.mjs'].includes(pathname) ? join(ROOT, file) : join(ROOT, 'public', file));
+      const body = await readFile(['/assets.mjs', '/voices.mjs', '/projects.mjs', '/project-store.mjs', '/timeline.mjs', '/model-formats.mjs'].includes(pathname) ? join(ROOT, file) : join(ROOT, 'public', file));
       response.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }); response.end(body);
     } catch (error) {
       if (!response.headersSent) send(error.status || 500, { error: error.status ? error.message : 'The local app could not complete this request. Your input is unchanged.' });

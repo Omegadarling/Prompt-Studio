@@ -1,8 +1,11 @@
 import { numberAssets, serializeAssets, MAX_ASSETS, MAX_ASSET_DESCRIPTION_LENGTH, MAX_REFERENCE_NOTES_LENGTH } from '/assets.mjs';
 import { VOICE_PRESETS, VOICE_GROUPS, MAX_CHARACTER_VOICES, MAX_VOICE_DESCRIPTION_LENGTH, MAX_CHARACTER_NAME_LENGTH } from '/voices.mjs';
 import { PROJECT_FILE_TYPE, PROJECT_SCHEMA_VERSION, MAX_PROJECT_BYTES, parseProject, validateProject } from '/projects.mjs';
-import { listSavedProjects, saveSavedProject, readSavedProject, duplicateSavedProject, deleteSavedProject } from '/project-store.mjs';
+import { listSavedProjects, saveSavedProject, readSavedProject, duplicateSavedProject, deleteSavedProject, saveDraft, readDraft, listDrafts, deleteDraft } from '/project-store.mjs';
 import { createTimelineEditor } from '/timeline-editor.js';
+import { createModelOutput } from '/model-output.js';
+import { createResultHistory } from '/result-history.js';
+import { videoModel } from '/model-formats.mjs';
 import { createCompletionSounds } from '/completion-sounds.js';
 
 'use strict';
@@ -19,7 +22,7 @@ const els = Object.fromEntries([
   'generation-progress-steps', 'generation-progress-detail', 'generation-progress-wait',
   'validate-button', 'validation-box', 'validation-title', 'validation-icon',
   'validation-description', 'validation-details', 'validation-repair-summary', 'connection', 'connection-message',
-  'connection-retry', 'version', 'format-badge', 'mode-help', 'feedback', 'error-message',
+  'connection-retry', 'connection-banner', 'connection-banner-text', 'version', 'mode-help', 'feedback', 'error-message',
   'hosting-label', 'connection-settings', 'connection-summary', 'connection-form',
   'connection-fields', 'connection-kind', 'connection-url-field', 'connection-url', 'connection-url-label',
   'connection-key-field', 'connection-key', 'connection-key-label', 'connection-key-help',
@@ -42,7 +45,11 @@ const els = Object.fromEntries([
   'project-count', 'project-list-status', 'project-refresh', 'project-duplicate', 'project-delete',
   'project-delete-confirmation', 'project-delete-message', 'project-delete-confirm', 'project-delete-cancel',
   'output-script-view', 'output-timeline-view', 'script-view-button', 'timeline-view-button',
-  'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-apply', 'timeline-discard',
+  'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-behaviour', 'timeline-length', 'timeline-length-field', 'timeline-stretch',
+  'target-model', 'target-hint', 'direction-note', 'options-note', 'prompt-label', 'project-chip-name', 'project-chip-state', 'project-new',
+  'model-formats', 'h3-output', 'model-output-view', 'model-output', 'model-output-rules', 'model-output-guide', 'model-output-clips', 'model-output-notes',
+  'model-output-edited', 'model-output-edited-text', 'model-output-rebuild',
+  'result-empty', 'result-content', 'result-paste', 'result-examples', 'result-drafts', 'result-undo', 'result-redo', 'result-versions', 'result-versions-button',
   ...soundEvents.flatMap(event => [`${event}-sound`, `${event}-sound-preview`]),
   'notification-volume', 'notification-volume-value', 'notification-sound-status',
   'repair-panel', 'repair-guidance', 'repair-guidance-label', 'repair-help', 'repair-edit-toggle', 'repair-button', 'repair-status', 'repair-undo', 'literal-result-help',
@@ -127,6 +134,12 @@ let resultTiming = null;
 let resultCreativity = null;
 let resultStoryboardSettings = null;
 let resultNeedsCheck = false;
+let resultPasting = false;
+let draftRevision = -1;
+let pendingChoice = null;
+let checkTimer;
+let checkDue = false;
+let draftTimer;
 let mediaControls = [];
 const assetMedia = new Map();
 const MAX_PICTURE_BYTES = 10 * 1024 * 1024;
@@ -161,43 +174,75 @@ const connectionDrafts = {
 };
 
 const projectFields = {
-  prompt: 'prompt', rewriteInstructions: 'rewrite-instructions', mode: 'mode', duration: 'duration', outputFormat: 'output-format',
+  prompt: 'prompt', rewriteInstructions: 'rewrite-instructions', mode: 'mode', duration: 'duration', outputFormat: 'output-format', targetModel: 'target-model',
   timing: 'timing', secondsPerChunk: 'seconds-per-chunk', chunkCount: 'chunk-count',
   creativity: 'creativity', audio: 'audio', music: 'music', exactText: 'exact-text', assetNewType: 'asset-new-type',
 };
 
-const timelineEditor = createTimelineEditor({
-  document, elements: els,
-  onReveal: target => revealSection(target),
-  getSource: () => els.output.value,
-  getOptions: () => ({
+// How to read the script's times: its own settings, or the brief's when it has none.
+function resultTimingOptions() {
+  return {
     outputFormat: hasStoryboardOutput() ? 'storyboard' : 'h3',
     duration: resultDuration ?? Number(els.duration.value),
     storyboard: resultStoryboardSettings || getStoryboardSettings(),
     durationEstimated: !hasStoryboardOutput() && resultDuration === null,
-  }),
-  onApply(text, timelineOptions) {
+  };
+}
+
+const resultHistory = createResultHistory({
+  capture: () => els.output.value.trim() ? resultSnapshot() : null,
+  same: (a, b) => a.text === b.text && a.shared === b.shared && a.duration === b.duration,
+});
+
+const modelOutput = createModelOutput({
+  document, elements: els,
+  getScript: () => els.output.value,
+  getOptions: () => ({ ...resultTimingOptions(), ...(hasStoryboardOutput() ? { shared: els['shared-continuity-output'].value } : {}),
+    assets: (resultMode || els.mode.value) === 't2v' ? [] : assets.map(({ type, description }) => ({ type, description })) }),
+  onSelect() { timelineEditor.close(); markProjectChanged(); updateCounts(); },
+  onEdit() { revision += 1; markProjectChanged(); updateCounts(); },
+});
+
+const timelineEditor = createTimelineEditor({
+  document, elements: els,
+  getSource: () => els.output.value,
+  getOptions: resultTimingOptions,
+  // Every timing change goes straight into the script, as its own step to undo.
+  onEdit(text, { label, key, options, duration }) {
+    resultHistory.settle();
     els.output.value = text;
-    resultOutputFormat ??= timelineOptions.outputFormat;
-    resultMode ??= timelineOptions.outputFormat === 'storyboard' ? 'reference' : els.mode.value;
-    if (timelineOptions.outputFormat === 'h3') resultDuration = timelineOptions.duration;
-    else resultStoryboardSettings ??= { ...timelineOptions.storyboard };
+    resultOutputFormat ??= options.outputFormat;
+    resultMode ??= options.outputFormat === 'storyboard' ? 'reference' : els.mode.value;
+    if (options.outputFormat === 'h3') resultDuration = duration ?? options.duration;
+    else resultStoryboardSettings ??= { ...options.storyboard };
     resultTiming = 'cued';
     resultCreativity ??= els.creativity.value;
+    resultHistory.record(label, key);
     markChanged();
-    announce('Timeline changes applied to the script. Checking its format.');
-    Promise.resolve().then(() => validate({ useResultSettings: true, timelineOptions }));
-    notificationSounds.play('completion');
   },
-  onChange() {
-    if (timelineEditor.dirty) {
-      cancelProjectReplacement();
-      projectStatus('Apply or Discard the timeline edits before saving, exporting, opening a project, or generating again.');
-    } else if (projectDirty) projectStatus('Unsaved changes. Save this project to keep them in this browser.');
-    else projectStatus('');
-    updateActions();
+  onUndo: undoResult,
+  onRedo: redoResult,
+  onOpenChange: () => updateActions(),
+  onShowText(start, end) {
+    timelineEditor.close(); modelOutput.select('h3');
+    focusSection(els.output);
+    els.output.setSelectionRange(start, end);
+    scrollToSelection(els.output, start);
   },
 });
+
+// Browsers do not scroll a text box to a selection made by a script, so measure
+// how tall the text before it is with a hidden copy of the box.
+function scrollToSelection(box, start) {
+  const probe = box.cloneNode(false);
+  probe.removeAttribute('id'); probe.setAttribute('aria-hidden', 'true'); probe.tabIndex = -1;
+  probe.value = box.value.slice(0, start);
+  Object.assign(probe.style, { position: 'absolute', visibility: 'hidden', height: '0', minHeight: '0', width: `${box.offsetWidth}px` });
+  box.parentNode.append(probe);
+  const top = probe.scrollHeight;
+  probe.remove();
+  box.scrollTop = Math.max(0, top - box.clientHeight / 2);
+}
 
 function projectStatus(message, error = false) {
   els['project-status'].textContent = message;
@@ -218,13 +263,14 @@ function cancelProjectDeletion() {
 function markProjectChanged() {
   projectDirty = true;
   cancelProjectReplacement();
-  projectStatus('Unsaved changes. Save this project to keep them in this browser.');
+  projectStatus('Unsaved changes. Save this project to keep it in your list.');
+  scheduleDraft();
 }
 
 // Capture drafts directly: getInput() deliberately excludes inactive settings/cards.
 function snapshotProject() {
   return {
-    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.30.0',
+    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '2.0.0',
     name: els['project-name'].value.trim() || 'Untitled project',
     fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
     previousH3Mode,
@@ -235,20 +281,22 @@ function snapshotProject() {
       output: els.output.value, sharedContinuity: els['shared-continuity-output'].value,
       outputFormat: resultOutputFormat, mode: resultMode, duration: resultDuration, timing: resultTiming, creativity: resultCreativity,
       storyboardSettings: resultStoryboardSettings ? { ...resultStoryboardSettings } : null,
-      report: els['storyboard-report'].textContent,
+      report: els['storyboard-report'].textContent, formats: modelOutput.snapshot(),
     },
     media: [],
     suggestions: { assets: suggestedAssets.map(({ type, description }) => ({ type, description })), mode: suggestionMode, base: suggestionBase },
   };
 }
 
+const mediaDetails = () => [...assetMedia.entries()].map(([assetId, media]) => ({
+  assetId, file: media.file, name: media.file.name, mimeType: media.mimeType,
+  lastModified: media.file.lastModified || 0, proposal: media.proposal || '', warnings: media.warnings || '',
+  error: Boolean(media.error), status: media.status || '', edited: Boolean(media.edited),
+}));
+
 async function captureProject() {
   const project = snapshotProject();
-  const mediaEntries = [...assetMedia.entries()].map(([assetId, media]) => ({
-    assetId, file: media.file, name: media.file.name, mimeType: media.mimeType,
-    lastModified: media.file.lastModified || 0, proposal: media.proposal || '', warnings: media.warnings || '',
-    error: Boolean(media.error), status: media.status || '', edited: Boolean(media.edited),
-  }));
+  const mediaEntries = mediaDetails();
   const estimatedBytes = new Blob([JSON.stringify(project)]).size + mediaEntries.reduce((size, media) => size + 4 * Math.ceil(media.file.size / 3) + 20000, 0);
   if (estimatedBytes > MAX_PROJECT_BYTES) throw new Error('This project exceeds 128 MiB with its media. Use smaller reference files before saving.');
   for (const { file, ...metadata } of mediaEntries) {
@@ -257,7 +305,91 @@ async function captureProject() {
   return validateProject(project);
 }
 
-function projectIsBusy() { return timelineEditor.dirty || generating || Boolean(assetBusy) || validating || Boolean(projectBusy); }
+// ---- Drafts: the open work is kept by itself, so a reload or a closed tab loses nothing.
+
+const draftId = (() => {
+  try {
+    const key = 'prompt-studio:tab', known = window.sessionStorage.getItem(key);
+    if (/^tab-[a-z0-9-]{6,60}$/.test(known ?? '')) return known;
+    const id = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    window.sessionStorage.setItem(key, id);
+    return id;
+  } catch { return ''; /* Without it, leaving with unsaved work still asks first. */ }
+})();
+
+function workIsEmpty() {
+  return ![els.prompt, els['rewrite-instructions'], els['exact-text'], els.output, els['shared-continuity-output']].some(field => field.value.trim()) && !assets.length && !characterVoices.length;
+}
+
+function scheduleDraft() {
+  if (!draftId) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(keepDraft, 1000);
+}
+
+async function keepDraft() {
+  if (!draftId) return;
+  clearTimeout(draftTimer);
+  const kept = revision;
+  try {
+    if (workIsEmpty()) await deleteDraft(draftId);
+    else await saveDraft(draftId, { project: snapshotProject(), files: mediaDetails(), projectId: activeProjectId, dirty: projectDirty });
+    draftRevision = kept;
+  } catch { draftRevision = -1; }
+}
+
+function openDraft(draft, message) {
+  restoreProject(draft.project, draft.projectId, draft.files);
+  if (draft.dirty) { projectDirty = true; projectStatus('Unsaved changes. Save this project to keep it in your list.'); }
+  updateActions();
+  announce(message);
+}
+
+// The same tab carries on where it was. Work left behind in a closed tab is offered.
+async function resumeDraft() {
+  if (!draftId) return;
+  try {
+    const draft = await readDraft(draftId);
+    if (draft && workIsEmpty() && !generating) { openDraft(draft, 'Picked up where you left off.'); return; }
+    renderDrafts(await listDrafts());
+  } catch { /* The page still works without kept drafts. */ }
+}
+
+function renderDrafts(drafts) {
+  const others = drafts.filter(draft => draft.id !== draftId).slice(0, 3);
+  els['result-drafts'].hidden = !others.length;
+  els['result-drafts'].replaceChildren();
+  for (const draft of others) {
+    const row = document.createElement('div'), name = document.createElement('span'), open = document.createElement('button'), discard = document.createElement('button');
+    row.className = 'draft';
+    name.textContent = `Unsaved work from ${new Date(draft.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}: “${draft.title}”`;
+    open.type = discard.type = 'button'; open.className = 'small-button'; discard.className = 'text-button';
+    open.textContent = 'Pick it up'; discard.textContent = 'Discard';
+    open.addEventListener('click', async () => {
+      try {
+        const kept = await readDraft(draft.id);
+        if (!kept || projectIsBusy() || !workIsEmpty()) { showError(kept ? 'Save or clear what you are working on first.' : 'That draft is gone.'); return; }
+        openDraft(kept, `Picked up “${draft.title}”.`);
+        await keepDraft(); await deleteDraft(draft.id); renderDrafts([]);
+      } catch (error) { showError(error.message); }
+    });
+    discard.addEventListener('click', async () => { try { await deleteDraft(draft.id); renderDrafts(await listDrafts()); } catch (error) { showError(error.message); } });
+    row.append(name, open, discard); els['result-drafts'].append(row);
+  }
+}
+
+// A clean sheet that keeps the settings you work with.
+function newProject() {
+  if (projectIsBusy()) return;
+  cancelProjectReplacement();
+  const blank = snapshotProject();
+  Object.assign(blank, { name: '', assets: [], characterVoices: [], review: { required: false, changes: [] }, suggestions: { assets: [], mode: '', base: '' },
+    result: { output: '', sharedContinuity: '', outputFormat: null, mode: null, duration: null, timing: null, creativity: null, storyboardSettings: null, report: '', formats: { model: modelOutput.model, edits: [] } } });
+  Object.assign(blank.fields, { prompt: '', rewriteInstructions: '', exactText: '' });
+  offerProject(validateProject(blank), null, workIsEmpty() ? '' : 'Start a new project? Your unsaved work will be cleared. Your settings stay as they are.');
+}
+
+function projectIsBusy() { return generating || Boolean(assetBusy) || validating || Boolean(projectBusy); }
 
 async function refreshSavedProjects(selectedId) {
   const request = ++projectListRevision;
@@ -271,7 +403,7 @@ async function refreshSavedProjects(selectedId) {
     savedProjectSummaries = saved;
     els['project-saved'].replaceChildren();
     const placeholder = document.createElement('option');
-    placeholder.value = ''; placeholder.textContent = saved.length ? 'Choose a saved project' : 'No saved projects yet';
+    placeholder.value = ''; placeholder.textContent = saved.length ? 'Choose a project' : 'No saved projects yet';
     els['project-saved'].append(placeholder);
     for (const project of saved) {
       const option = document.createElement('option');
@@ -282,7 +414,7 @@ async function refreshSavedProjects(selectedId) {
     }
     els['project-saved'].value = saved.some(project => project.id === selection) ? selection : '';
     els['project-count'].textContent = `${saved.length} saved ${saved.length === 1 ? 'project' : 'projects'}`;
-    els['project-list-status'].textContent = saved.length ? 'All projects saved in this browser at this address. Scroll to see more.' : 'Save a project to start your library in this browser.';
+    els['project-list-status'].textContent = saved.length ? 'Saved in this browser, at this address.' : 'Save a project to start your list.';
     if (pendingProjectDeletion && !saved.some(project => project.id === pendingProjectDeletion.id && project.updatedAt === pendingProjectDeletion.updatedAt)) cancelProjectDeletion();
   } catch (error) {
     if (request !== projectListRevision) return;
@@ -341,7 +473,6 @@ async function confirmProjectDeletion() {
 }
 
 async function localSaveProject(copy = false) {
-  if (timelineEditor.requireDecision()) return;
   if (projectIsBusy()) return;
   cancelProjectReplacement();
   const savedRevision = revision;
@@ -353,16 +484,16 @@ async function localSaveProject(copy = false) {
     activeProjectId = saved.id;
     els['project-name'].value = project.name;
     if (revision === savedRevision) projectDirty = false;
+    void keepDraft();
     // A list refresh failure must not misreport a completed atomic save as failed.
     try { await refreshSavedProjects(saved.id); } catch { /* Keep the saved record available on the next page load. */ }
-    projectStatus(`Saved “${project.name}” in this browser. ${projectDirty ? 'Newer edits still need saving.' : 'Reopen it from Saved projects whenever you need it.'}`);
-    announce(`Project ${project.name} saved.`);
+    projectStatus(`Saved “${project.name}” in this browser. ${projectDirty ? 'Newer edits still need saving.' : ''}`.trim());
+    announce(`Saved “${project.name}”.`);
   } catch (error) { projectStatus(error.message || 'Could not save the project. Use Export file to keep a copy.', true); }
   finally { projectBusy = ''; updateActions(); }
 }
 
 async function exportProject() {
-  if (timelineEditor.requireDecision()) return;
   if (projectIsBusy()) return;
   projectBusy = 'export'; updateActions();
   try {
@@ -376,23 +507,22 @@ async function exportProject() {
     link.download = `${filename}.promptstudio.json`;
     document.body.append(link); link.click(); link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    projectStatus(`Export sent to your browser’s downloads: ${link.download}. ${projectDirty ? 'Save project also keeps these changes in the browser library.' : ''}`);
+    projectStatus(`Exported to your downloads as ${link.download}.`);
     announce('Project file exported with your scene, references, voices, and output.');
   } catch (error) { projectStatus(error.message || 'Could not export this project.', true); }
   finally { projectBusy = ''; updateActions(); }
 }
 
-function offerProject(project, id = null) {
-  if (projectDirty) {
+function offerProject(project, id = null, message = `Open “${project.name}” and replace your unsaved workspace? Save or export first if you want to keep these changes.`) {
+  if (projectDirty && message) {
     pendingProject = { project, id, revision };
-    els['project-confirm-message'].textContent = `Open “${project.name}” and replace your unsaved workspace? Save or export first if you want to keep these changes.`;
+    els['project-confirm-message'].textContent = message;
     els['project-confirmation'].hidden = false;
     focusSection(els['project-replace']);
   } else restoreProject(project, id);
 }
 
 async function openProjectFile(file) {
-  if (timelineEditor.requireDecision()) return;
   if (!file || projectIsBusy()) return;
   cancelProjectReplacement();
   const openedRevision = revision;
@@ -407,7 +537,6 @@ async function openProjectFile(file) {
 }
 
 async function openSavedProject() {
-  if (timelineEditor.requireDecision()) return;
   if (projectIsBusy() || projectListLoading || !els['project-saved'].value) return;
   cancelProjectReplacement();
   const openedRevision = revision;
@@ -421,8 +550,7 @@ async function openSavedProject() {
   finally { projectBusy = ''; updateActions(); }
 }
 
-function restoreProject(raw, id = null) {
-  if (timelineEditor.requireDecision()) return;
+function restoreProject(raw, id = null, files = []) {
   const project = validateProject(raw);
   // Build every media preview first. A bad file never partially replaces the workspace.
   const restoredMedia = new Map();
@@ -433,6 +561,8 @@ function restoreProject(raw, id = null) {
       const info = mediaType(file);
       restoredMedia.set(entry.assetId, { ...entry, data: undefined, file, ...info, url: URL.createObjectURL(file) });
     }
+    // A kept draft holds its files as they are, without the portable encoding.
+    for (const { assetId, file, ...details } of files) if (project.assets.some(asset => asset.id === assetId)) restoredMedia.set(assetId, { ...details, file, ...mediaType(file), url: URL.createObjectURL(file) });
   } catch (error) {
     for (const media of restoredMedia.values()) URL.revokeObjectURL(media.url);
     throw error;
@@ -467,19 +597,22 @@ function restoreProject(raw, id = null) {
   resultTiming = project.result.timing ?? null;
   resultCreativity = project.result.creativity ?? null;
   els['repair-guidance'].value = '';
-  timelineEditor.reset();
   resultStoryboardSettings = project.result.storyboardSettings;
   els.output.value = project.result.output;
   els['shared-continuity-output'].value = project.result.sharedContinuity;
   els['storyboard-report'].textContent = project.result.report;
   els['storyboard-report-section'].hidden = !project.result.report.trim();
   els['asset-notice'].textContent = ''; els['voice-notice'].textContent = '';
+  resultHistory.clear();
+  modelOutput.restore(project.result.formats);
   clearError(); syncAssetNotes(); renderCharacterVoices(); updateMode(); markChanged();
+  resultHistory.record('Opened project');
+  timelineEditor.refresh();
   activeProjectId = id;
   projectDirty = false;
   els['project-saved'].value = id || '';
-  projectStatus(`Opened “${project.name}”. ${id ? 'Save updates this project; Save a copy starts a variation.' : 'Save project adds it to this browser’s library.'}`);
-  announce(`Project ${project.name} opened. Saved output can be checked again before use.`);
+  projectStatus(!project.name ? 'New project.' : `Opened “${project.name}”. ${id ? 'Save updates it; Save a copy starts a variation.' : 'Save adds it to your list.'}`);
+  announce(project.name ? `Opened “${project.name}”.` : 'New project. Your settings were kept.');
   focusSection(els.prompt);
   updateActions();
 }
@@ -636,27 +769,38 @@ function getInput() {
     audio: els.audio.value,
     music: els.music.value,
     exactText: els['exact-text'].value,
+    ...(targetModel() === 'h3' ? {} : { target: targetModel() }),
   };
 }
 
+// The video model the script is written for. ComfyUI's storyboard is an H3 workflow.
+function targetModel() { return videoModel(els['target-model'].value) ? els['target-model'].value : 'h3'; }
+
 function updateActions() {
   const hasOutput = Boolean(els.output.value.trim());
-  const pendingTimeline = timelineEditor.dirty;
   const hasShared = Boolean(els['shared-continuity-output'].value.trim());
   const draftBusy = generating || Boolean(projectBusy);
   const literalDraft = els.creativity.value === 'literal';
   const literalResult = (resultCreativity ?? els.creativity.value) === 'literal';
   const aiBusy = draftBusy || Boolean(assetBusy) || Boolean(connectionBusy);
   const assetAIReady = providerAvailable && savedConnection?.kind === 'ollama';
-  els['generate-button'].disabled = pendingTimeline || aiBusy || connectionIsDirty() || !providerAvailable || (assetReviewRequired && els.mode.value !== 't2v');
+  els['generate-button'].disabled = aiBusy || connectionIsDirty() || !providerAvailable || (assetReviewRequired && els.mode.value !== 't2v');
   els['input-fields'].disabled = draftBusy;
   els['rewrite-instructions'].disabled = draftBusy || literalDraft;
   els['rewrite-instructions-help'].textContent = literalDraft
     ? 'Script changes are inactive in Verbatim mode. Your instructions stay here for other modes.'
-    : 'Describe changes for the generated version. Your original script stays unchanged. Exact text and scene settings still apply.';
-  els['creativity-help'].textContent = literalDraft
-    ? 'Verbatim keeps your scene wording unchanged. AI plans H3 fields and timed chunks; the app copies your source into that structure. Missing times are estimates, and source times stay protected. Script-change instructions are inactive.'
-    : 'Fluff up expands your idea first, then formats it for H3. It uses two AI passes when you format, adding rich visual detail, atmosphere, and camera wording. It follows your script changes above and preserves everything else, without adding unrequested plot, characters, or dialogue.';
+    : 'Changes the generated version only. Your brief stays as you wrote it, and exact wording still applies.';
+  // Closed sections say what is in them.
+  els['direction-note'].textContent = els['rewrite-instructions'].value.trim() ? literalDraft ? 'Not used in Verbatim' : 'Changes requested' : 'Optional';
+  const exactLines = els['exact-text'].value.split('\n').filter(line => line.trim()).length;
+  els['options-note'].textContent = [els.audio.value === 'silent' ? 'Silent' : els.music.value === 'none' ? 'No music' : '', els.timing.value === 'natural' && !isStoryboard() && !literalDraft ? 'Untimed' : '',
+    exactLines ? `${exactLines} exact ${exactLines === 1 ? 'line' : 'lines'}` : ''].filter(Boolean).join(' · ') || 'Follow my brief';
+  els['creativity-help'].textContent = {
+    literal: 'Verbatim keeps your scene wording unchanged and only splits and times it. Missing times are estimates. Script changes below are inactive.',
+    faithful: 'Uses only what you wrote, with the small connecting details a video needs.',
+    enrich: 'Adds compatible lighting, texture and camera detail. No new events, people or lines.',
+    fluff: 'Fluff up expands your idea first, then writes it, in two AI passes. Lots of visual detail and atmosphere, but no new plot, characters or dialogue.',
+  }[els.creativity.value] ?? '';
   els.mode.disabled = draftBusy || isStoryboard();
   els.timing.disabled = draftBusy || isStoryboard() || literalDraft;
   els.duration.disabled = draftBusy || isStoryboard();
@@ -667,16 +811,16 @@ function updateActions() {
   els['asset-add'].disabled = draftBusy || assets.length >= MAX_ASSETS;
   els['voice-add'].disabled = draftBusy || characterVoices.length >= MAX_CHARACTER_VOICES;
   for (const control of voiceControls) control.disabled = draftBusy;
-  els['asset-files-add'].disabled = aiBusy || connectionIsDirty() || !assetAIReady || assets.length >= MAX_ASSETS;
+  els['asset-files-add'].disabled = aiBusy || assets.length >= MAX_ASSETS;
   els['asset-suggest'].disabled = aiBusy || connectionIsDirty() || !assetAIReady || !els.prompt.value.trim() || assets.length >= MAX_ASSETS;
   els['asset-suggest'].textContent = assetBusy === 'suggest' ? 'Suggesting assets…' : 'Suggest from brief';
-  els['asset-files-add'].textContent = assetBusy === 'describe' ? 'Describing files…' : 'Add assets from files';
-  els['video-summary-add'].disabled = pendingTimeline || aiBusy || validating || connectionIsDirty() || !assetAIReady;
-  els['video-summary-add'].textContent = assetBusy === 'summarize' ? 'Summarizing video…' : 'Summarize video';
-  els['video-summary-add'].title = assetAIReady ? '' : 'Choose an available Ollama vision model in AI connection.';
-  els['video-summary-use'].disabled = pendingTimeline || aiBusy || validating || !pendingVideoSummary;
+  els['asset-files-add'].textContent = assetBusy === 'describe' ? 'Describing files…' : 'Add files';
+  els['video-summary-add'].disabled = aiBusy || validating || connectionIsDirty() || !assetAIReady;
+  els['video-summary-add'].textContent = assetBusy === 'summarize' ? 'Summarizing video…' : 'Summarize a video';
+  els['video-summary-add'].title = assetAIReady ? 'Turn a video of up to 2 minutes into a brief' : 'Needs an Ollama vision model. Choose one in Settings.';
+  els['video-summary-use'].disabled = aiBusy || validating || !pendingVideoSummary;
   els['video-summary-dismiss'].disabled = aiBusy;
-  els['voice-suggestions-add'].disabled = pendingTimeline || aiBusy || validating || !suggestedVideoCharacters.length;
+  els['voice-suggestions-add'].disabled = aiBusy || validating || !suggestedVideoCharacters.length;
   els['voice-suggestions-dismiss'].disabled = aiBusy;
   for (const control of mediaControls) control.disabled = aiBusy || (!control.dataset.localAction && (connectionIsDirty() || !assetAIReady));
   els['asset-suggestions-apply'].disabled = draftBusy || Boolean(assetBusy) || suggestionMode !== els.mode.value || suggestionBase !== assetSlotSnapshot();
@@ -684,16 +828,18 @@ function updateActions() {
   els['asset-suggestions-status'].textContent = !suggestedAssets.length ? '' : suggestionBase !== assetSlotSnapshot()
     ? 'Your asset order or types changed. Suggest from brief again to preserve the new numbering.'
     : suggestionMode !== els.mode.value ? 'Return to the mode used for these suggestions before adding them.' : '';
-  els['copy-button'].disabled = pendingTimeline || generating || !hasOutput;
-  els['download-button'].disabled = pendingTimeline || generating || !hasOutput;
+  const shownText = modelOutput.model === 'h3' ? hasOutput : Boolean(modelOutput.text.trim());
+  els['copy-button'].disabled = generating || !shownText;
+  els['download-button'].disabled = generating || !shownText;
   els['copy-shared-button'].disabled = generating || !hasShared;
   els['download-shared-button'].disabled = generating || !hasShared;
-  els['validate-button'].disabled = pendingTimeline || draftBusy || Boolean(assetBusy) || validating || !hasOutput;
-  els.output.readOnly = draftBusy || timelineEditor.isOpen;
+  els['validate-button'].disabled = draftBusy || Boolean(assetBusy) || validating || !hasOutput;
+  els.output.readOnly = draftBusy;
   els['shared-continuity-output'].readOnly = draftBusy;
-  const projectBlocked = pendingTimeline || draftBusy || Boolean(assetBusy) || validating;
+  const projectBlocked = draftBusy || Boolean(assetBusy) || validating;
   els['project-save'].disabled = projectBlocked;
   els['project-save-copy'].disabled = projectBlocked;
+  els['project-new'].disabled = projectBlocked;
   els['project-export'].disabled = projectBlocked;
   els['project-import'].disabled = projectBlocked;
   els['project-open'].disabled = projectBlocked || projectListLoading || !els['project-saved'].value;
@@ -707,9 +853,11 @@ function updateActions() {
   els['project-saved'].disabled = projectBlocked;
   els['project-replace'].disabled = projectBlocked;
   els['project-name'].disabled = draftBusy;
-  els['project-save'].textContent = projectBusy === 'save' ? 'Saving project…' : 'Save project';
-  els['project-export'].textContent = projectBusy === 'export' ? 'Exporting…' : 'Export file';
-  els['project-open'].textContent = projectBusy === 'open' ? 'Opening project…' : 'Open project';
+  els['project-save'].textContent = projectBusy === 'save' ? 'Saving…' : 'Save';
+  els['project-chip-name'].textContent = els['project-name'].value.trim() || 'Untitled project';
+  els['project-chip-state'].textContent = projectBusy === 'save' ? 'Saving…' : projectDirty ? 'Edited' : activeProjectId ? 'Saved' : '';
+  els['project-export'].textContent = projectBusy === 'export' ? 'Exporting…' : 'Export to a file';
+  els['project-open'].textContent = projectBusy === 'open' ? 'Opening…' : 'Open';
   els['connection-retry'].disabled = aiBusy;
   els['connection-fields'].disabled = aiBusy;
   els['connection-test'].textContent = els['connection-kind'].value !== 'openrouter'
@@ -717,40 +865,55 @@ function updateActions() {
     : connectionBusy === 'test' ? 'Testing…' : 'Test connection';
   els['connection-save'].textContent = connectionBusy === 'save' ? 'Saving…' : 'Save connection';
   els['connection-form'].setAttribute('aria-busy', String(Boolean(connectionBusy)));
-  els['generate-label'].textContent = generating && !repairing ? (literalDraft ? 'Splitting and timing…' : 'Shaping your prompt…') : isStoryboard() ? 'Build storyboard script' : 'Format for H3';
+  els['generate-label'].textContent = generating && !repairing ? (literalDraft ? 'Splitting and timing…' : 'Writing your prompt…') : isStoryboard() ? 'Generate storyboard' : 'Generate prompt';
   els['generate-arrow'].toggleAttribute('hidden', generating && !repairing);
   els['generate-spinner'].hidden = !generating || repairing;
   els['validate-button'].textContent = validating ? 'Checking…' : 'Check format';
   els['rewrite-form'].setAttribute('aria-busy', String(generating));
-  timelineEditor.setBusy(draftBusy || Boolean(assetBusy) || validating, hasOutput && !literalResult);
-  els['timeline-view-button'].title = literalResult ? 'Timeline editing is disabled for Verbatim output to preserve source wording and order.' : '';
+  timelineEditor.setBusy(draftBusy, hasOutput && !literalResult);
+  modelOutput.setBusy(draftBusy);
+  els['timeline-view-button'].title = literalResult ? 'Verbatim results keep your own wording and order, so their times are fixed.' : 'See and change when each action happens';
+  const resultLocked = aiBusy || validating;
+  els['result-undo'].disabled = resultLocked || !resultHistory.canUndo;
+  els['result-redo'].disabled = resultLocked || !resultHistory.canRedo;
+  els['result-versions-button'].disabled = resultLocked || !hasOutput;
+  if (resultLocked && !els['result-versions'].hidden) showVersions(false);
+  if (checkDue && !resultIsBusy()) { checkDue = false; if (validationRevision !== revision) scheduleCheck(); }
+  els['result-empty'].hidden = hasOutput || resultPasting;
+  els['result-content'].hidden = !hasOutput && !resultPasting;
   const hasIssues = Boolean(lastValidation?.errors.length || lastValidation?.warnings.length);
   const currentCheck = validationRevision === revision && !resultNeedsCheck;
   const hasEditRequest = repairEditRequested && Boolean(els['repair-guidance'].value.trim());
   els['literal-result-help'].hidden = !hasOutput || !literalResult;
   els['repair-panel'].hidden = literalResult || !hasOutput || (!hasIssues && !repairEditRequested && !repairUndo && !els['repair-status'].textContent);
   els['repair-edit-toggle'].hidden = literalResult || !hasOutput || !currentCheck || hasIssues || repairEditRequested;
-  els['repair-edit-toggle'].disabled = pendingTimeline || aiBusy || validating;
+  els['repair-edit-toggle'].disabled = aiBusy || validating;
   els['repair-edit-toggle'].setAttribute('aria-expanded', String(repairEditRequested));
-  els['repair-button'].disabled = literalResult || !(hasIssues || hasEditRequest) || !currentCheck || pendingTimeline || aiBusy || validating || connectionIsDirty() || !providerAvailable || (assetReviewRequired && (resultMode || els.mode.value) !== 't2v');
+  els['repair-button'].disabled = literalResult || !(hasIssues || hasEditRequest) || !currentCheck || aiBusy || validating || connectionIsDirty() || !providerAvailable || (assetReviewRequired && (resultMode || els.mode.value) !== 't2v');
   els['repair-button'].textContent = repairing ? (hasIssues ? 'Fixing issues…' : 'Applying edit…') : hasIssues ? 'Fix issues with AI' : 'Apply requested edit';
   els['repair-guidance-label'].textContent = hasIssues ? 'Guidance for the fix (optional)' : 'What would you like to adjust?';
   els['repair-help'].textContent = hasIssues
-    ? 'AI will revise the current result using the detected issues and your guidance. Your brief and scene settings stay in place. Review reminders do not require a fix.'
-    : 'Describe a specific adjustment to request an AI edit. Your brief and scene settings stay in place. Review reminders alone do not need an AI fix.';
+    ? 'AI revises the script using the issues above and your guidance. Your brief stays as it is, and you can undo the fix.'
+    : 'Say what to change in the script. Your brief stays as it is, and you can undo the edit.';
   els['repair-guidance'].disabled = draftBusy || literalResult;
   els['repair-undo'].hidden = !repairUndo;
-  els['repair-undo'].disabled = pendingTimeline || aiBusy || validating;
+  els['repair-undo'].disabled = aiBusy || validating;
   els['repair-panel'].setAttribute('aria-busy', String(repairing));
 }
 
 function updateCounts() {
   els['input-count'].textContent = `${els.prompt.value.length.toLocaleString()} characters`;
-  const text = els.output.value.trim();
+  const shown = modelOutput.model === 'h3' ? els.output.value : modelOutput.text, text = shown.trim();
   const words = text ? text.split(/\s+/u).length : 0;
-  els['output-count'].textContent = `${words.toLocaleString()} words · ${els.output.value.length.toLocaleString()} characters`;
+  els['output-count'].textContent = text ? `${words.toLocaleString()} words · ${shown.length.toLocaleString()} characters` : '';
+  els['copy-label'].textContent = copyLabel();
   els['shared-continuity-count'].textContent = `${els['shared-continuity-output'].value.length.toLocaleString()} characters`;
   updateActions();
+}
+
+function copyLabel() {
+  if (modelOutput.model !== 'h3') return `Copy ${modelOutput.clip ? `clip ${modelOutput.clip} ` : ''}for ${modelOutput.name}`;
+  return hasStoryboardOutput() ? 'Copy script' : 'Copy prompt';
 }
 
 function markChanged() {
@@ -765,20 +928,21 @@ function markChanged() {
   clearRepairSummary();
   clearTimeout(copyTimer);
   clearTimeout(sharedCopyTimer);
-  els['copy-label'].textContent = hasStoryboardOutput() ? 'Copy script' : 'Copy prompt';
-  els['copy-shared-label'].textContent = 'Copy shared continuity';
+  els['copy-shared-label'].textContent = 'Copy';
+  modelOutput.refresh();
+  scheduleCheck();
   if (els.output.value.trim()) {
     resultNeedsCheck = true;
     els['validation-box'].dataset.state = 'warning';
     els['validation-title'].textContent = 'Changes need a check';
     els['validation-icon'].textContent = '○';
-    els['validation-description'].textContent = 'The brief, settings, or result changed. Check the displayed result before fixing issues with AI.';
+    els['validation-description'].textContent = 'Something changed since the last check. This updates by itself in a moment.';
     els['validation-details'].replaceChildren();
   } else {
     els['validation-box'].dataset.state = 'empty';
-    els['validation-title'].textContent = 'Ready when you are';
+    els['validation-title'].textContent = 'Nothing to check yet';
     els['validation-icon'].textContent = '○';
-    els['validation-description'].textContent = 'Your result will be checked for the selected H3 structure.';
+    els['validation-description'].textContent = 'The script is checked as soon as there is one.';
     els['validation-details'].replaceChildren();
   }
   updateCounts();
@@ -791,10 +955,10 @@ function updateMode() {
   const needsReference = els.mode.value !== 't2v';
   els['reference-field'].hidden = !needsReference;
   els['reference-notes'].required = false;
-  els['reference-label'].textContent = 'Reference assets';
-  els['mode-help'].textContent = isStoryboard() ? 'Storyboard Director uses Full reference mode across all chunks. Keep reference ownership and continuity clear.' : mode.help;
-  els['format-badge'].textContent = isStoryboard() ? 'STORYBOARD' : els.mode.value === 'reference' ? 'FULL REFERENCE' : 'BASE FORMAT';
-  els['reference-help'].textContent = 'Add media to draft descriptions, or guess starter assets from your brief. Every description stays editable.';
+  els['reference-label'].textContent = 'References';
+  els['mode-help'].textContent = isStoryboard() ? 'Storyboard Director works from reference pictures, the same ones in every chunk.' : mode.help;
+  els['reference-help'].textContent = 'Say what each file shows and what to take from it. Their order here is the order to upload them in.';
+  updateTarget();
   renderAssets();
   renderSuggestions();
   updateStoryboardPresentation();
@@ -810,28 +974,27 @@ function updateStoryboardPresentation() {
   els['storyboard-settings'].hidden = !storyboard;
   els['duration-field'].hidden = storyboard;
   els['timing-field'].hidden = storyboard;
-  els['output-heading'].textContent = displayedStoryboard ? 'Your storyboard inputs' : 'Your H3 prompt';
+  els['output-heading'].textContent = displayedStoryboard ? 'Storyboard' : 'Result';
   els.output.setAttribute('aria-label', displayedStoryboard ? 'Editable Storyboard Director script' : 'Editable H3 prompt');
   els['shared-continuity-section'].hidden = !displayedStoryboard;
   els['script-output-label'].hidden = !displayedStoryboard;
-  if (els['copy-label'].textContent !== 'Copied') els['copy-label'].textContent = displayedStoryboard ? 'Copy script' : 'Copy prompt';
-  els['download-button'].setAttribute('aria-label', displayedStoryboard ? 'Download script as a text file' : 'Download prompt as a text file');
+  if (els['copy-label'].textContent !== 'Copied') els['copy-label'].textContent = copyLabel();
+  els['download-button'].setAttribute('aria-label', 'Save what is shown as a text file');
   els['timing-help'].textContent = els.creativity.value === 'literal'
-    ? 'Verbatim always adds timing ranges. Missing times are estimates; source times stay protected. Your timing preference is kept for other creative modes.'
+    ? 'Verbatim always adds timing ranges. Missing times are estimates; times you wrote stay as they are.'
     : storyboard
-    ? 'Write time cues using the whole video’s clock. The app places events into chunks and converts them to local seconds automatically. Untimed actions receive estimates for you to review.'
+    ? 'Write times on the whole video’s clock. They are placed into the right chunk for you, and anything untimed gets an estimate you can change in the timeline.'
     : els.timing.value === 'natural'
-      ? 'Follow natural scene progression without adding event-time cues. Any timing already in your brief stays part of the request.'
-      : 'Requests estimated seconds for every untimed action while preserving your supplied times. Review the result for missing cues and adjust the estimates.';
+      ? 'No times are added. Any you wrote in the brief are kept.'
+      : 'Every action gets a time. Yours are kept, the rest are estimates you can change in the timeline.';
   const generatedStoryboard = resultOutputFormat === 'storyboard' && resultStoryboardSettings;
   els['storyboard-paste-help'].hidden = !displayedStoryboard;
   const settings = generatedStoryboard ? resultStoryboardSettings : getStoryboardSettings();
   els['paste-seconds-per-chunk'].textContent = String(settings.secondsPerChunk);
   els['paste-chunk-count'].textContent = String(settings.chunkCount);
   els['storyboard-settings-note'].textContent = generatedStoryboard
-    ? resultNeedsCheck ? 'These values belong to the last generated script. Your draft or settings changed; generate again to use the updated settings.' : 'Use these values with the generated storyboard inputs.'
-    : 'These are your current settings. Generate a storyboard script before pasting it into the workflow.';
-  els['storyboard-report-status'].textContent = resultNeedsCheck ? 'This report describes the last generated script. Your draft, settings, or output changed; check or generate again.' : 'Timeline and workflow details for the generated script.';
+    ? 'These values belong to the script shown here.' : 'These are the settings in your brief. Generate a storyboard before pasting it.';
+  els['storyboard-report-status'].textContent = resultNeedsCheck ? 'Frame counts and chunk times as generated. Something has changed since.' : 'Frame counts and chunk times of this script.';
 }
 
 function changeOutputFormat() {
@@ -844,16 +1007,42 @@ function changeOutputFormat() {
   markChanged();
 }
 
+// The one visible choice of video model also decides between a single prompt and a storyboard.
+function changeTarget() {
+  if (generating || projectBusy) return;
+  const format = els['target-model'].value === 'storyboard' ? 'storyboard' : 'h3';
+  if (els['output-format'].value !== format) { els['output-format'].value = format; changeOutputFormat(); }
+  else { updateTarget(); markChanged(); }
+  modelOutput.select(targetModel());
+}
+
+function updateTarget() {
+  if (isStoryboard()) els['target-model'].value = 'storyboard';
+  else if (els['target-model'].value === 'storyboard' || !els['target-model'].value) els['target-model'].value = 'h3';
+  const model = videoModel(targetModel()), seconds = Number(els.duration.value), plan = isStoryboard() ? storyboardLength(getStoryboardSettings()) : null;
+  const outside = model.max && (seconds < model.min || seconds > model.max);
+  els['target-hint'].textContent = plan ? `${plan} seconds in all, with chunks that overlap slightly.`
+    : model.max ? seconds > model.max ? `${model.name} makes clips of ${model.min}–${model.max} seconds, so this will be split into several.` : `${model.name} makes clips of ${model.min}–${model.max} whole seconds.` : '';
+  els['target-hint'].dataset.state = outside && !plan ? 'warning' : '';
+}
+
+// What the installed Storyboard Director makes of these settings: 24 fps, 17-frame steps, 22 shared frames.
+function storyboardLength({ secondsPerChunk, chunkCount }) {
+  if (!(secondsPerChunk > 0 && secondsPerChunk <= 15) || !Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 8) return null;
+  const frames = Math.max(39, Math.min(362, 17 * Math.ceil((Math.round(secondsPerChunk * 24) - 5) / 17) + 5));
+  return Number(((frames * chunkCount - 22 * (chunkCount - 1)) / 24).toFixed(1));
+}
+
 function syncAssetNotes() {
   els['reference-notes'].value = serializeAssets(assets);
-  els['asset-count'].textContent = `${assets.length} ${assets.length === 1 ? 'asset' : 'assets'}`;
+  els['asset-count'].textContent = assets.length ? `${assets.length} ${assets.length === 1 ? 'file' : 'files'}` : 'None yet';
 }
 
 function assetModeMessage() {
   if (els.mode.value === 'i2v') return 'Use exactly one Picture: the opening frame. For audio or video references, choose Full reference.';
   if (els.mode.value === 'l2v') return 'Use exactly one Picture: the final frame. For audio or video references, choose Full reference.';
   if (els.mode.value === 'fl2v') return 'Use exactly two Pictures: Picture 1 opens, Picture 2 ends. Their order determines the frame roles. Choose Full reference to include audio or video.';
-  return 'Describe what each asset contributes: character identity, environment, camera motion, voice, music, or a frame anchor.';
+  return '';
 }
 
 function assetRole(asset) {
@@ -1191,7 +1380,7 @@ function showVideoCharacters(characters) {
 }
 
 function addSuggestedVideoCharacters() {
-  if (generating || projectBusy || assetBusy || connectionBusy || validating || timelineEditor.requireDecision()) return;
+  if (generating || projectBusy || assetBusy || connectionBusy || validating) return;
   const existing = new Set(characterVoices.map(voice => voice.name.trim().toLowerCase()));
   const additions = suggestedVideoCharacters.filter(character => {
     const key = character.name.trim().toLowerCase();
@@ -1217,7 +1406,7 @@ function addSuggestedVideoCharacters() {
 }
 
 function useVideoSummary() {
-  if (!pendingVideoSummary || generating || projectBusy || assetBusy || connectionBusy || validating || timelineEditor.requireDecision()) return;
+  if (!pendingVideoSummary || generating || projectBusy || assetBusy || connectionBusy || validating) return;
   const { summary, coverage } = pendingVideoSummary;
   els.prompt.value = summary;
   clearVideoSummary();
@@ -1228,7 +1417,7 @@ function useVideoSummary() {
 }
 
 async function summarizeVideoFile(file) {
-  if (!file || generating || projectBusy || assetBusy || connectionBusy || validating || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama' || timelineEditor.requireDecision()) return;
+  if (!file || generating || projectBusy || assetBusy || connectionBusy || validating || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
   clearError();
   let media;
   try {
@@ -1297,8 +1486,9 @@ function renderAssetMedia(asset) {
   const add = document.createElement('button');
   add.type = 'button';
   add.className = 'text-button';
-  add.textContent = media ? 'Replace file' : 'Add file to describe';
-  add.setAttribute('aria-label', `${media ? 'Replace file for' : 'Add file for'} ${asset.label}`);
+  add.textContent = media ? 'Replace file' : 'Attach the file';
+  add.dataset.localAction = 'true';
+  add.setAttribute('aria-label', `${media ? 'Replace file for' : 'Attach a file for'} ${asset.label}`);
   add.addEventListener('click', () => { if (!add.disabled) chooser.click(); });
   mediaControls.push(add);
   section.append(chooser, add);
@@ -1353,7 +1543,9 @@ function renderAssetMedia(asset) {
 }
 
 async function importAssetFiles(files, targetId) {
-  if (generating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
+  if (generating || projectBusy || assetBusy || connectionBusy) return;
+  // Only Ollama can look at files. Without it they are attached for you to describe.
+  const describes = !connectionIsDirty() && providerAvailable && savedConnection?.kind === 'ollama';
   clearError();
   cancelExampleReplacement();
   const context = { prompt: els.prompt.value, mode: els.mode.value, connectionFingerprint: savedConnectionFingerprint };
@@ -1368,12 +1560,17 @@ async function importAssetFiles(files, targetId) {
       if (!targetId && next.length >= MAX_ASSETS) throw new Error(`You can add up to ${MAX_ASSETS} assets. ${file.name} was not added.`);
       if (!asset) { asset = { id: nextAssetId(), type: info.type, description: '' }; next.push(asset); }
       discardAssetMedia(asset.id);
-      const media = { file, ...info, url: URL.createObjectURL(file), status: 'Waiting to describe this file…', proposal: '', error: false, edited: false };
+      const media = { file, ...info, url: URL.createObjectURL(file), status: describes ? 'Waiting to describe this file…' : '', proposal: '', error: false, edited: false };
       assetMedia.set(asset.id, media);
       jobs.push({ id: asset.id, media, initialDescription: asset.description });
     } catch (error) { errors.push(error.message); }
   }
   if (!jobs.length) { if (errors.length) showError(errors.join(' ')); return; }
+  if (!describes) {
+    applyAssetChange(next, `${jobs.length === 1 ? 'File added' : `${jobs.length} files added`}. Describe what ${jobs.length === 1 ? 'it shows' : 'each one shows'} and what to take from it.`, jobs[0].id);
+    if (errors.length) showError(errors.join(' '));
+    return;
+  }
   assetBusy = 'describe';
   applyAssetChange(next, 'Files added. Drafting descriptions one at a time; you can still edit the cards.');
   if (errors.length) showError(errors.join(' '));
@@ -1629,11 +1826,11 @@ function finishGenerationProgress(error = null, result = null) {
   els['generation-progress-detail'].textContent = error
     ? error.message : result?.repair && !result.repair.applied
       ? result.repair.reason === 'time_budget'
-        ? 'Your first draft is ready for review. There was no time left for a format correction; check the remaining issues below.'
+        ? 'Your first draft is ready. There was no time left for a format correction, so some issues remain.'
         : result.repair.reason === 'correction_failed'
-          ? 'Your first draft was kept because the format correction could not finish. Review the remaining issues below.'
-          : 'Your first draft was kept because the format correction did not improve its checks. Review the remaining issues below.'
-      : 'Your result is ready. Review the script and its format checks below.';
+          ? 'Your first draft was kept because the format correction could not finish. Some issues remain.'
+          : 'Your first draft was kept because the format correction did not improve it. Some issues remain.'
+      : 'Read it through, adjust the timing if you like, then copy it.';
   if (!error && result?.formatRepair?.applied) els['generation-progress-detail'].textContent = `Storyboard formatting was fixed automatically. ${els['generation-progress-detail'].textContent}`;
   else if (!error && result?.subjectRepair?.applied) els['generation-progress-detail'].textContent = `Subject IDs and reference lists were fixed automatically. ${els['generation-progress-detail'].textContent}`;
   if (!error && result?.repair?.reason === 'correction_failed' && active?.stage === 'correcting') {
@@ -1794,8 +1991,10 @@ function displayProvider(provider) {
       : kind === 'lmstudio'
         ? `LM Studio · ${model}. Your brief and asset descriptions are sent to your chosen local or LAN node; no cloud AI or per-request API charge.`
       : `${label} · ${model}. Your brief and asset descriptions are sent to this cloud model. Each rewrite uses your ${label} API account.`
-    : (provider?.error || 'Your AI connection is unavailable. Open AI connection below to check the address and model.');
+    : (provider?.error || 'Your AI connection is unavailable. Check the address and model below.');
   els['connection-summary'].textContent = `${label} · ${model}`;
+  els['connection-banner'].hidden = providerAvailable;
+  els['connection-banner-text'].textContent = provider?.error || 'Choose the AI that writes your prompts.';
   els['asset-media-help'].textContent = kind === 'ollama' ? mediaHelp : `Automatic asset drafting requires Ollama. You can still add and edit cards manually with ${label}. No media files are sent to ${label}.`;
   els['connection-retry'].hidden = providerAvailable;
 }
@@ -1811,9 +2010,8 @@ async function loadStatus() {
   try {
     const status = await requestJson('/api/status?refresh=1', {}, 45000);
     els.version.textContent = `v${status.version || '1.3.0'}`;
-    document.title = `Prompt Studio · ${status.version || '1.3.0'}`;
     hostingLabel = status.hosting?.label || 'this computer';
-    els['hosting-label'].textContent = `HOSTED ON ${hostingLabel.toUpperCase()}`;
+    els['hosting-label'].textContent = `Hosted on ${hostingLabel}`;
     els['hosting-label'].title = status.hosting?.host || '';
     savedConnection = status.settings || {
       kind: status.provider?.kind || 'openrouter',
@@ -1825,13 +2023,13 @@ async function loadStatus() {
     else connectionChanged();
     updateConnectionHints();
     displayProvider(status.provider);
-    if (!providerAvailable) els['connection-settings'].open = true;
   } catch (error) {
     providerAvailable = false;
     els.connection.dataset.state = 'error';
     els['connection-message'].textContent = error.message;
     els['connection-retry'].hidden = false;
-    els['connection-settings'].open = true;
+    els['connection-banner'].hidden = false;
+    els['connection-banner-text'].textContent = error.message;
   } finally { connectionBusy = ''; updateActions(); }
 }
 
@@ -1952,6 +2150,7 @@ function displayValidation(validation, repairUpdate = null) {
   const validResponse = validation && Array.isArray(validation.errors) && Array.isArray(validation.warnings);
   lastValidation = validResponse ? validation : null;
   validationRevision = validResponse ? revision : -1;
+  if (validResponse) { clearTimeout(checkTimer); checkDue = false; }
   resultNeedsCheck = !validResponse;
   els['validation-details'].replaceChildren();
   if (!validResponse) {
@@ -1991,11 +2190,10 @@ function displayValidation(validation, repairUpdate = null) {
 }
 
 async function generate(event) {
-  if (timelineEditor.requireDecision()) { event?.preventDefault(); return; }
   event?.preventDefault();
   if (generating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable) return;
   if (!els['rewrite-form'].reportValidity()) return;
-  if (!els.prompt.value.trim()) { showError('Add a video idea before formatting.'); focusSection(els.prompt); return; }
+  if (!els.prompt.value.trim()) { showError('Describe your video first.'); focusSection(els.prompt); return; }
   const assetErrors = assetProblems();
   if (assetErrors.length) {
     showError(assetErrors.join(' '));
@@ -2019,7 +2217,7 @@ async function generate(event) {
   startGenerationProgress(submitted);
   let refreshConnection = false;
   announce(usesExpansion
-    ? `Expanding your idea, then formatting it for H3. Both AI passes can take up to ${usesLocalProvider ? '30' : 'five'} minutes.`
+    ? `Expanding your idea, then writing it. Both AI passes can take up to ${usesLocalProvider ? '30' : 'five'} minutes.`
     : submitted.creativity === 'literal'
       ? `Planning H3 fields and timing while keeping your source wording. This can take up to ${usesLocalProvider ? '30' : 'two'} minutes.`
       : usesLocalProvider ? `Shaping your prompt with ${providerNames[savedConnection.kind]}. Loading the model and rewriting can take up to 30 minutes.`
@@ -2033,28 +2231,30 @@ async function generate(event) {
     if (submitted.outputFormat === 'storyboard' && (!parts || typeof parts.shared_continuity !== 'string' || typeof parts.script !== 'string' || !parts.script.trim())) {
       throw new Error('Separate storyboard inputs were not returned. Your previous result is unchanged.');
     }
+    resultHistory.settle();
     els.output.value = submitted.outputFormat === 'storyboard' ? parts.script : result.text;
     els['shared-continuity-output'].value = submitted.outputFormat === 'storyboard' ? parts.shared_continuity : '';
     clearTimeout(copyTimer); clearTimeout(sharedCopyTimer);
-    els['copy-label'].textContent = submitted.outputFormat === 'storyboard' ? 'Copy script' : 'Copy prompt';
-    els['copy-shared-label'].textContent = 'Copy shared continuity';
+    els['copy-shared-label'].textContent = 'Copy';
     resultOutputFormat = submitted.outputFormat;
     resultMode = submitted.mode;
     resultDuration = submitted.outputFormat === 'h3' ? submitted.duration : null;
     resultTiming = submitted.timing;
     resultCreativity = submitted.creativity;
-    timelineEditor.reset();
     resultStoryboardSettings = submitted.storyboard || null;
     resultNeedsCheck = false;
     markProjectChanged();
     els['storyboard-report'].textContent = typeof result.storyboardReport === 'string' ? result.storyboardReport : '';
     els['storyboard-report-section'].hidden = !els['storyboard-report'].textContent.trim();
+    displayValidation(result.validation);
+    resultHistory.record('Generated');
+    modelOutput.forgetEdits();
+    if (submitted.target) modelOutput.select(submitted.target); else modelOutput.refresh();
+    timelineEditor.refresh();
     updateStoryboardPresentation();
     updateCounts();
-    displayValidation(result.validation);
     revealSection(els.output);
-    if (submitted.outputFormat === 'storyboard') revealSection(els['shared-continuity-output']);
-    const readyMessage = submitted.outputFormat === 'storyboard' ? 'Your shared continuity and script are ready' : 'Your H3 prompt is ready';
+    const readyMessage = submitted.outputFormat === 'storyboard' ? 'Your storyboard is ready' : 'Your prompt is ready';
     announce(result.formatRepair?.applied ? `${readyMessage}. Storyboard formatting was fixed automatically; review the result.`
       : result.subjectRepair?.applied ? `${readyMessage}. Subject IDs and reference lists were fixed automatically; review the result.`
       : result.repair?.applied ? `${readyMessage}. One automatic format correction was applied; review, edit, and copy the result.` : `${readyMessage} to review, edit, and copy.`);
@@ -2073,18 +2273,19 @@ async function generate(event) {
 }
 
 // The output can belong to a different format/plan than the next generation.
-function getResultInput(options = {}) {
+function getResultInput() {
   const input = getInput();
+  delete input.target;
   input.outputFormat = hasStoryboardOutput() ? 'storyboard' : 'h3';
   input.mode = hasStoryboardOutput() ? 'reference' : resultMode || input.mode;
   input.timing = hasStoryboardOutput() ? 'cued' : resultTiming || els.timing.value || 'cued';
   input.creativity = resultCreativity ?? els.creativity.value;
   if (input.creativity === 'literal') input.timing = 'cued';
   input.rewriteInstructions = input.creativity === 'literal' ? '' : els['rewrite-instructions'].value;
-  input.duration = options.timelineOptions?.duration ?? resultDuration ?? input.duration;
+  input.duration = resultDuration ?? input.duration;
   input.assets = input.mode === 't2v' ? [] : assets.map(({ id, type, description }) => ({ id, type, description }));
   input.referenceNotes = input.mode === 't2v' ? '' : els['reference-notes'].value;
-  if (hasStoryboardOutput()) input.storyboard = options.timelineOptions?.storyboard || resultStoryboardSettings || getStoryboardSettings();
+  if (hasStoryboardOutput()) input.storyboard = resultStoryboardSettings || getStoryboardSettings();
   else delete input.storyboard;
   return input;
 }
@@ -2099,7 +2300,6 @@ function resultSnapshot() {
 }
 
 async function repairIssues() {
-  if (timelineEditor.requireDecision()) return;
   if (els['repair-button'].disabled || generating || validating || projectBusy || assetBusy || connectionBusy || connectionIsDirty() || !providerAvailable || validationRevision !== revision || !lastValidation) return;
   if ((resultCreativity ?? els.creativity.value) === 'literal') return;
   const editingOnly = !lastValidation.errors.length && !lastValidation.warnings.length;
@@ -2159,6 +2359,7 @@ async function repairIssues() {
     if (typeof result.text !== 'string' || !result.text.trim() || result.text.length > 80000 || (submitted.outputFormat === 'storyboard' && (!parts || typeof parts.shared_continuity !== 'string' || typeof parts.script !== 'string' || !parts.script.trim() || parts.script.length + parts.shared_continuity.length > 80000))) {
       throw new Error('AI returned an incomplete fix. Your previous result is unchanged.');
     }
+    resultHistory.settle();
     els.output.value = submitted.outputFormat === 'storyboard' ? parts.script : result.text;
     els['shared-continuity-output'].value = submitted.outputFormat === 'storyboard' ? parts.shared_continuity : '';
     if (els.output.value === previous.text && els['shared-continuity-output'].value === previous.shared) {
@@ -2171,8 +2372,7 @@ async function repairIssues() {
     }
     repairUndo = previous;
     clearTimeout(copyTimer); clearTimeout(sharedCopyTimer);
-    els['copy-label'].textContent = submitted.outputFormat === 'storyboard' ? 'Copy script' : 'Copy prompt';
-    els['copy-shared-label'].textContent = 'Copy shared continuity';
+    els['copy-shared-label'].textContent = 'Copy';
     resultOutputFormat = submitted.outputFormat;
     resultMode = submitted.mode;
     resultDuration = submitted.outputFormat === 'h3' ? submitted.duration : null;
@@ -2182,9 +2382,10 @@ async function repairIssues() {
     els['storyboard-report'].textContent = typeof result.storyboardReport === 'string' ? result.storyboardReport : previous.report;
     els['storyboard-report-section'].hidden = !els['storyboard-report'].textContent.trim();
     revision += 1;
-    timelineEditor.reset();
     markProjectChanged();
     displayValidation(result.validation, { outcome: 'accepted', previousValidation, partial: repair.partial === true, automatic: repair.automatic === true });
+    resultHistory.record(editingOnly ? 'AI edit' : 'AI fix');
+    modelOutput.refresh(); timelineEditor.refresh();
     revealSection(els.output);
     updateStoryboardPresentation();
     updateCounts();
@@ -2208,12 +2409,24 @@ async function repairIssues() {
 }
 
 function undoRepair() {
-  if (!repairUndo || generating || validating || projectBusy || assetBusy || connectionBusy || timelineEditor.requireDecision()) return;
+  if (!repairUndo || generating || validating || projectBusy || assetBusy || connectionBusy) return;
   const previous = repairUndo;
+  resultHistory.settle();
+  showResult(previous);
+  resultHistory.record('AI fix undone');
+  displayValidation(previous.validation, { outcome: 'undo' });
+  updateStoryboardPresentation();
+  els['repair-status'].textContent = 'AI fix undone. Your previous result has been restored.';
+  clearError();
+  updateCounts();
+  announce(els['repair-status'].textContent);
+}
+
+// Put an earlier version of the result back, with the settings it was made with.
+function showResult(previous, message) {
   repairUndo = null;
   clearTimeout(copyTimer); clearTimeout(sharedCopyTimer);
-  els['copy-label'].textContent = previous.outputFormat === 'storyboard' ? 'Copy script' : 'Copy prompt';
-  els['copy-shared-label'].textContent = 'Copy shared continuity';
+  els['copy-shared-label'].textContent = 'Copy';
   els.output.value = previous.text;
   els['shared-continuity-output'].value = previous.shared;
   els['storyboard-report'].textContent = previous.report;
@@ -2223,28 +2436,91 @@ function undoRepair() {
   resultDuration = previous.duration;
   resultTiming = previous.timing;
   resultCreativity = previous.creativity ?? null;
-  resultStoryboardSettings = previous.storyboard;
+  resultStoryboardSettings = previous.storyboard ? { ...previous.storyboard } : null;
   revision += 1;
-  timelineEditor.reset();
   markProjectChanged();
-  displayValidation(previous.validation, { outcome: 'undo' });
-  updateStoryboardPresentation();
-  els['repair-status'].textContent = 'AI fix undone. Your previous result has been restored.';
-  clearError();
-  updateCounts();
-  announce(els['repair-status'].textContent);
+  modelOutput.refresh(); timelineEditor.refresh(message);
 }
 
-async function validate(options = {}) {
-  if (timelineEditor.requireDecision()) return;
-  if (generating || projectBusy || assetBusy || validating || !els.output.value.trim()) return;
-  clearError();
-  clearRepairSummary();
-  const checkedRevision = revision;
-  validating = true;
+function resultIsBusy() { return generating || validating || Boolean(projectBusy) || Boolean(assetBusy) || Boolean(connectionBusy); }
+
+// Undo, redo and the list of versions all end here.
+function stepResult(entry, message) {
+  if (!entry) return;
+  repairEditRequested = false;
+  els['repair-status'].textContent = '';
+  showResult(entry.state, message);
+  displayValidation(entry.state.validation);
+  if (!entry.state.validation) scheduleCheck();
+  updateStoryboardPresentation();
+  clearError(); updateCounts(); showVersions(false);
+  if (!timelineEditor.isOpen) announce(message);
+}
+
+function undoResult() {
+  if (resultIsBusy()) return;
+  resultHistory.settle();
+  const undone = resultHistory.current;
+  stepResult(resultHistory.undo(), `Undone: ${undone?.label}.`);
+}
+
+function redoResult() {
+  if (resultIsBusy()) return;
+  const entry = resultHistory.redo();
+  stepResult(entry, `Redone: ${entry?.label}.`);
+}
+
+function openVersion(id) {
+  if (resultIsBusy()) return;
+  const entry = resultHistory.open(id);
+  stepResult(entry, `Showing “${entry?.label}” from ${entry && clockTime(entry.at)}.`);
+}
+
+const clockTime = time => new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+function showVersions(open = els['result-versions'].hidden) {
+  const list = els['result-versions'];
+  list.hidden = !open;
+  els['result-versions-button'].setAttribute('aria-expanded', String(open));
+  list.replaceChildren();
+  if (!open) return;
+  resultHistory.settle();
+  for (const entry of resultHistory.list()) {
+    const button = document.createElement('button'), label = document.createElement('span'), detail = document.createElement('span');
+    button.type = 'button'; button.className = 'version'; button.setAttribute('aria-current', String(entry.current));
+    label.textContent = entry.label;
+    detail.className = 'version-detail';
+    detail.textContent = `${clockTime(entry.at)} · ${entry.state.text.trim().split(/\s+/u).length.toLocaleString()} words`;
+    button.append(label, detail);
+    button.addEventListener('click', () => { if (entry.current) showVersions(false); else openVersion(entry.id); els['result-versions-button'].focus(); });
+    list.append(button);
+  }
   updateActions();
+}
+
+// Check again by itself once the typing or timing has settled for a moment.
+// A check that comes due while something else is running waits for it to end.
+function scheduleCheck() {
+  clearTimeout(checkTimer);
+  checkDue = false;
+  if (els.output.value.trim()) checkTimer = setTimeout(() => {
+    if (validationRevision === revision) return;
+    if (resultIsBusy()) checkDue = true; else validate({ quiet: true });
+  }, 900);
+}
+
+async function validate({ quiet = false } = {}) {
+  if (generating || projectBusy || assetBusy || validating || !els.output.value.trim()) return;
+  clearTimeout(checkTimer);
+  const checkedRevision = revision;
+  if (!quiet) {
+    clearError();
+    clearRepairSummary();
+    validating = true;
+    updateActions();
+  }
   try {
-    const input = getResultInput(options);
+    const input = getResultInput();
     const result = await requestJson('/api/validate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...input, ...(hasStoryboardOutput()
@@ -2254,18 +2530,27 @@ async function validate(options = {}) {
     if (checkedRevision === revision) {
       displayValidation(result.validation || result);
       updateStoryboardPresentation();
-      announce(`${els['validation-title'].textContent}. ${els['validation-description'].textContent}`);
+      if (!quiet) announce(`${els['validation-title'].textContent}. ${els['validation-description'].textContent}`);
     }
   } catch (error) {
-    if (checkedRevision === revision) showError(error.message);
+    if (checkedRevision === revision && !quiet) showError(error.message);
   }
-  finally { validating = false; updateActions(); }
+  finally { if (!quiet) validating = false; updateActions(); }
 }
+
+// Pictures, video and audio become references, wherever they are dropped or pasted.
+function addMediaFiles(files) {
+  if (els.mode.value === 't2v') { els.mode.value = 'reference'; updateMode(); }
+  revealSection(els['asset-list']);
+  return importAssetFiles(files);
+}
+
+const isTextFile = file => /\.(txt|md)$/i.test(file.name);
 
 async function importFile(file) {
   if (!file || generating || projectBusy) return;
   clearError();
-  if (!/\.(txt|md)$/i.test(file.name)) { showError('Choose a .txt or .md prompt file. Describe images, audio, and videos using Add asset.'); return; }
+  if (!isTextFile(file)) { showError('Choose a .txt or .md file. Pictures, video and audio go under References.'); return; }
   if (file.size > 65536) { showError('That file is too large. Use a text file smaller than 64 KB.'); return; }
   const importRevision = revision;
   try {
@@ -2363,7 +2648,7 @@ els.timing.addEventListener('change', markChanged);
 for (const id of ['prompt', 'rewrite-instructions', 'duration', 'seconds-per-chunk', 'chunk-count', 'reference-notes', 'creativity', 'audio', 'music', 'exact-text', 'output', 'shared-continuity-output']) {
   els[id].addEventListener('input', markChanged);
 }
-els['validate-button'].addEventListener('click', validate);
+els['validate-button'].addEventListener('click', () => validate());
 els['repair-edit-toggle'].addEventListener('click', () => {
   if (els['repair-edit-toggle'].hidden || els['repair-edit-toggle'].disabled) return;
   repairEditRequested = true;
@@ -2381,6 +2666,7 @@ function exampleDraftSnapshot() {
 
 function cancelExampleReplacement() {
   pendingExample = null;
+  pendingChoice = null;
   els['example-confirmation'].hidden = true;
   els['example-label'].textContent = 'Try an example';
   els['example-button'].setAttribute('aria-expanded', 'false');
@@ -2393,10 +2679,17 @@ els['example-cancel'].addEventListener('click', () => {
 });
 
 els['example-button'].addEventListener('click', () => {
+  loadExample(pendingChoice);
+});
+
+// Without a choice of its own, the example fits the selected starting point.
+function loadExample(choice = null) {
   if (generating || assetBusy) return;
   const draft = exampleDraftSnapshot();
   if ((els.prompt.value.trim() || els['reference-notes'].value.trim() || els['exact-text'].value.trim() || assets.length) && pendingExample !== draft) {
     pendingExample = draft;
+    pendingChoice = choice;
+    revealSection(els['example-button']);
     els['example-confirmation'].hidden = false;
     els['example-label'].textContent = 'Replace with example';
     els['example-button'].setAttribute('aria-expanded', 'true');
@@ -2404,15 +2697,35 @@ els['example-button'].addEventListener('click', () => {
     return;
   }
   cancelExampleReplacement();
+  if (choice) {
+    if (isStoryboard()) { els['output-format'].value = 'h3'; els['target-model'].value = 'h3'; changeOutputFormat(); }
+    els.mode.value = choice.mode; els.duration.value = choice.duration;
+    updateMode();
+  }
   const mode = modes[els.mode.value];
-  els.prompt.value = mode.example;
+  els.prompt.value = choice?.prompt ?? mode.example;
   loadExampleAssets(mode.references);
   els['exact-text'].value = '';
   clearError();
   markChanged();
-  announce(`Example loaded for the selected mode. Edit it or choose ${isStoryboard() ? 'Build storyboard script' : 'Format for H3'}.`);
+  announce('Example loaded. Change anything you like, then generate.');
   focusSection(els.prompt);
-});
+}
+
+const examples = [
+  { title: 'A robot waters a plant', detail: 'From words · 5 seconds', mode: 't2v', duration: '5' },
+  { title: 'Two people talk at a lighthouse', detail: 'Dialogue and a cut · 10 seconds', mode: 't2v', duration: '10', prompt: 'Night, heavy rain. Mira, a small girl in a red raincoat, knocks on the door of a dark lighthouse and calls out: "Hello? Your light has gone out." The door opens and Captain Hale, an old keeper with a grey beard, lifts his lantern. Cut to a close-up of Hale, who says warmly: "Then we had better climb, little one." Cinematic, warm lantern light against cold blue rain. Rain and distant waves, no music.' },
+  { title: 'A paper boat drifts', detail: 'From a first frame · 5 seconds', mode: 'i2v', duration: '5' },
+  { title: 'A brass flower opens', detail: 'From a first and last frame · 5 seconds', mode: 'fl2v', duration: '5' },
+  { title: 'A courier looks up', detail: 'From reference pictures · 8 seconds', mode: 'reference', duration: '8' },
+];
+els['result-examples'].replaceChildren(...examples.map(example => {
+  const button = document.createElement('button'), title = document.createElement('strong'), detail = document.createElement('span');
+  button.type = 'button'; button.className = 'example'; title.textContent = example.title; detail.textContent = example.detail;
+  button.append(title, detail);
+  button.addEventListener('click', () => loadExample(example));
+  return button;
+}));
 
 els['drop-area'].addEventListener('dragenter', (event) => {
   event.preventDefault();
@@ -2431,8 +2744,10 @@ els['drop-area'].addEventListener('drop', (event) => {
   dragDepth = 0;
   els['drop-area'].classList.remove('drag-active');
   if (generating) return;
-  if (event.dataTransfer?.files.length > 1) { showError('Drop one prompt file at a time.'); return; }
-  if (event.dataTransfer?.files.length) { importFile(event.dataTransfer.files[0]); return; }
+  const files = Array.from(event.dataTransfer?.files || []);
+  if (files.length && files.every(file => !isTextFile(file))) { addMediaFiles(files); return; }
+  if (files.length > 1) { showError('Drop one text file, or any number of pictures, videos and sounds.'); return; }
+  if (files.length) { importFile(files[0]); return; }
   const text = event.dataTransfer?.getData('text/plain');
   if (text) {
     if (text.length > els.prompt.maxLength) { showError(`Keep your prompt under ${els.prompt.maxLength.toLocaleString()} characters.`); return; }
@@ -2448,25 +2763,27 @@ document.addEventListener('drop', (event) => {
 });
 
 async function copyResult(shared = false) {
-  if (!shared && timelineEditor.requireDecision()) return;
-  if (!shared && timelineEditor.isOpen) timelineEditor.requestScript();
-  const output = shared ? els['shared-continuity-output'] : els.output;
+  const other = !shared && modelOutput.model !== 'h3';
+  const output = shared ? els['shared-continuity-output'] : other ? els['model-output'] : els.output;
   const label = shared ? els['copy-shared-label'] : els['copy-label'];
-  const name = shared ? 'Shared continuity' : hasStoryboardOutput() ? 'Script' : 'Prompt';
-  const defaultLabel = shared ? 'Copy shared continuity' : hasStoryboardOutput() ? 'Copy script' : 'Copy prompt';
-  if (generating || !output.value.trim()) return;
+  const name = shared ? 'Shared continuity' : other ? `Prompt for ${modelOutput.name}` : hasStoryboardOutput() ? 'Script' : 'Prompt';
+  const defaultLabel = shared ? 'Copy' : copyLabel(), text = other ? modelOutput.text : output.value;
+  if (generating || !text.trim()) return;
   clearError();
   let copied = false;
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(output.value);
+      await navigator.clipboard.writeText(text);
       copied = true;
     }
   } catch { /* LAN HTTP may not allow the modern clipboard API. Try selection-based copying below. */ }
   if (!copied) {
-    focusSection(output);
-    output.select();
+    // The text on screen may be hidden behind the timeline, so copy from a box of its own.
+    const box = document.createElement('textarea');
+    box.value = text; box.className = 'sr-only'; box.setAttribute('readonly', '');
+    document.body.append(box); box.select();
     try { copied = document.execCommand('copy'); } catch { copied = false; }
+    box.remove();
   }
   if (copied) {
     label.textContent = 'Copied';
@@ -2479,27 +2796,26 @@ async function copyResult(shared = false) {
       copyTimer = setTimeout(() => { label.textContent = defaultLabel; }, 2200);
     }
   } else {
-    focusSection(output); output.select();
-    showError(`The browser blocked clipboard access. Your ${name.toLowerCase()} is selected; press Ctrl+C or use your device’s Copy command.`);
+    timelineEditor.close(); focusSection(output); output.select();
+    showError(`The browser blocked copying. Your ${name.charAt(0).toLowerCase()}${name.slice(1)} is selected, so press Ctrl+C or use your device’s Copy command.`);
   }
 }
 els['copy-button'].addEventListener('click', () => copyResult());
 els['copy-shared-button'].addEventListener('click', () => copyResult(true));
 
 function downloadResult(shared = false) {
-  if (!shared && timelineEditor.requireDecision()) return;
-  const output = shared ? els['shared-continuity-output'] : els.output;
-  if (generating || !output.value.trim()) return;
-  const blob = new Blob([output.value], { type: 'text/plain;charset=utf-8' });
+  const other = !shared && modelOutput.model !== 'h3', text = shared ? els['shared-continuity-output'].value : other ? modelOutput.text : els.output.value;
+  if (generating || !text.trim()) return;
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   const date = new Date();
   const localDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   link.href = url;
-  link.download = `prompt-studio-${shared ? 'shared-continuity' : hasStoryboardOutput() ? 'script' : resultMode || els.mode.value}-${localDate}.txt`;
+  link.download = `prompt-studio-${shared ? 'shared-continuity' : other ? `${modelOutput.model}${modelOutput.clip ? `-clip-${modelOutput.clip}` : ''}` : hasStoryboardOutput() ? 'script' : resultMode || els.mode.value}-${localDate}.txt`;
   document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  announce(`Your ${shared ? 'shared continuity' : hasStoryboardOutput() ? 'script' : 'prompt'} was sent to the browser’s download folder.`);
+  announce(`Saved ${link.download} to your downloads.`);
 }
 els['download-button'].addEventListener('click', () => downloadResult());
 els['download-shared-button'].addEventListener('click', () => downloadResult(true));
@@ -2512,6 +2828,17 @@ document.addEventListener('keydown', (event) => {
 });
 
 els['voice-add'].addEventListener('click', addCharacterVoice);
+els['target-model'].addEventListener('change', changeTarget);
+els['project-new'].addEventListener('click', newProject);
+els['result-undo'].addEventListener('click', undoResult);
+els['result-redo'].addEventListener('click', redoResult);
+els['result-versions-button'].addEventListener('click', () => showVersions());
+els['result-paste'].addEventListener('click', () => { resultPasting = true; updateActions(); focusSection(els.output); });
+els.prompt.addEventListener('paste', event => {
+  const files = Array.from(event.clipboardData?.files || []);
+  if (!files.length || event.clipboardData.getData('text/plain')) return;
+  event.preventDefault(); addMediaFiles(files);
+});
 els['project-name'].addEventListener('input', () => { revision += 1; markProjectChanged(); updateActions(); });
 els['asset-new-type'].addEventListener('change', () => { revision += 1; markProjectChanged(); updateActions(); });
 els['project-saved'].addEventListener('change', () => { cancelProjectReplacement(); updateActions(); });
@@ -2545,14 +2872,15 @@ els['project-cancel'].addEventListener('click', () => {
   focusSection(els['project-open']);
 });
 window.addEventListener?.('beforeunload', event => {
-  if (!projectDirty && !timelineEditor.dirty) return;
+  // A kept draft brings everything back, so there is nothing to lose.
+  if (!projectDirty || draftRevision === revision) return;
   event.preventDefault(); event.returnValue = '';
 });
 function initializeWorkspaceSplit() {
   const workspace = $('workspace');
   const divider = $('workspace-divider');
   if (!workspace || !divider || !window.matchMedia) return;
-  const desktop = window.matchMedia('(min-width: 701px)');
+  const desktop = window.matchMedia('(min-width: 901px)');
   const storageKey = 'prompt-studio:workspace-split:v1';
   let preferred = 0.5;
   let drag = null;
@@ -2700,10 +3028,17 @@ function revealSection(target) {
   const element = typeof target === 'string' ? document.getElementById(target.replace(/^#/, '')) : target;
   const ancestors = [];
   for (let node = element; node; node = node.parentElement) {
-    if (node.tagName?.toLowerCase() === 'details') ancestors.push(node);
+    if (['details', 'dialog'].includes(node.tagName?.toLowerCase())) ancestors.push(node);
+    // Narrow screens show one side at a time.
+    if (['brief-panel', 'output-panel'].includes(node.id) && document.body?.dataset) document.body.dataset.pane = node.id === 'brief-panel' ? 'brief' : 'result';
   }
+  // An open dialog would cover anything outside it.
+  if (element) for (const dialog of document.querySelectorAll?.('dialog[open]') ?? []) if (!dialog.contains(element)) dialog.close();
   // Open outer containers first; functional hidden/disabled state stays intact.
-  for (const section of ancestors.reverse()) section.open = true;
+  for (const section of ancestors.reverse()) {
+    if (section.tagName.toLowerCase() === 'details') section.open = true;
+    else if (!section.open) section.showModal?.();
+  }
   return element || null;
 }
 
@@ -2716,7 +3051,7 @@ function focusSection(target, options) {
 function initializeCollapsibleSections() {
   if (collapsibleSectionsInitialized || typeof document.querySelectorAll !== 'function') return;
   collapsibleSectionsInitialized = true;
-  const storageKey = 'prompt-studio:sections:v1';
+  const storageKey = 'prompt-studio:sections:v2';
   const sections = new Map();
   for (const section of document.querySelectorAll('details[data-collapse-key]')) {
     const key = section.dataset.collapseKey;
@@ -2768,4 +3103,5 @@ updateMode();
 updateConnectionHints();
 updateCounts();
 loadStatus();
+void resumeDraft();
 refreshSavedProjects().catch(error => projectStatus(error.message || 'Browser storage is unavailable. Use Export file to keep your project.', true));

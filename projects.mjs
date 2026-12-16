@@ -6,6 +6,9 @@ export const PROJECT_SCHEMA_VERSION = 1;
 export const MAX_PROJECT_BYTES = 128 * 1024 * 1024;
 const MODES = ['t2v', 'i2v', 'fl2v', 'l2v', 'reference'];
 const FORMATS = ['h3', 'storyboard'];
+// What a brief is written for. Storyboard is H3 through ComfyUI's Storyboard Director.
+const TARGETS = ['h3', 'storyboard', 'happywan', 'pixverse', 'seedance'];
+const OUTPUT_MODELS = TARGETS.filter(target => target !== 'storyboard');
 const ASSET_TYPES = ['picture', 'audio', 'video'];
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const sizeError = () => new Error('This project is too large. Keep project files under 128 MiB, including attached media.');
@@ -54,6 +57,19 @@ function storyboardSettings(raw) {
   record(raw, 'saved storyboard settings');
   if (typeof raw.secondsPerChunk !== 'number' || !Number.isFinite(raw.secondsPerChunk) || raw.secondsPerChunk <= 0 || raw.secondsPerChunk > 15 || !Number.isInteger(raw.chunkCount) || raw.chunkCount < 1 || raw.chunkCount > 8) throw new Error('The project has invalid saved storyboard settings.');
   return { secondsPerChunk: raw.secondsPerChunk, chunkCount: raw.chunkCount };
+}
+// Which model's version was on screen, and any wording edited there by hand.
+function outputFormats(raw) {
+  if (raw === undefined || raw === null) return { model: 'h3', edits: [] };
+  record(raw, 'model versions');
+  const seen = new Set();
+  return { model: choice(raw.model, OUTPUT_MODELS, 'video model'), edits: list(raw.edits, OUTPUT_MODELS.length, 'edited model versions').map(item => {
+    record(item, 'edited model version');
+    const model = choice(item.model, OUTPUT_MODELS, 'video model');
+    if (seen.has(model)) throw new Error('The project has two edited versions for one video model.');
+    seen.add(model);
+    return { model, texts: list(item.texts, 40, 'edited clips').map(value => text(value, 100000, 'edited clip')) };
+  }) };
 }
 function mediaEntry(raw, assets, seen) {
   record(raw, 'attached media');
@@ -106,6 +122,7 @@ export function validateProject(raw) {
       rewriteInstructions: fields.rewriteInstructions === undefined ? '' : text(fields.rewriteInstructions, 6000, 'rewrite instructions'),
       prompt: text(fields.prompt, 16000, 'brief'), mode: choice(fields.mode, MODES, 'generation mode'),
       duration: numericDraft(fields.duration, 'duration'), outputFormat: choice(fields.outputFormat, FORMATS, 'output format'),
+      targetModel: fields.targetModel === undefined ? fields.outputFormat : choice(fields.targetModel, TARGETS, 'video model'),
       timing: choice(fields.timing, ['cued', 'natural'], 'event timing'),
       secondsPerChunk: numericDraft(fields.secondsPerChunk, 'chunk duration'), chunkCount: numericDraft(fields.chunkCount, 'chunk count'),
       creativity: choice(fields.creativity, ['literal', 'faithful', 'enrich', 'fluff'], 'creative freedom'),
@@ -132,6 +149,7 @@ export function validateProject(raw) {
       outputFormat: choice(result.outputFormat, [null, ...FORMATS], 'saved output format'), mode: choice(result.mode, [null, ...MODES], 'saved output mode'),
       creativity: choice(result.creativity ?? null, [null, 'literal', 'faithful', 'enrich', 'fluff'], 'saved creative freedom'),
       storyboardSettings: storyboardSettings(result.storyboardSettings), report: text(result.report, 100000, 'storyboard report'),
+      formats: outputFormats(result.formats),
     },
     media: list(raw.media, MAX_ASSETS, 'attached media').map(item => mediaEntry(item, assets, mediaIds)),
     suggestions: {
