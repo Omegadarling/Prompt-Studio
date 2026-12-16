@@ -21,12 +21,11 @@
 .project-bar.section-disclosure[open]{padding-bottom:18px}
 .project-bar.section-disclosure[open]>.project-heading{margin-bottom:16px}
 .workspace-preferences.section-disclosure{display:block;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:0;margin-bottom:18px}
-.preferences-body{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 20px;padding:0 0 14px}
-.preferences-body>.field-help{margin:0;font-size:10px}
+.preferences-body{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px 22px;padding:0 0 14px}
 .script-section,.shared-continuity-section.section-disclosure{border-top:1px solid var(--line)}
 .script-section>summary,.shared-continuity-section.section-disclosure>summary{min-height:46px}
 .storyboard-report.section-disclosure{padding-top:0}
-@media(max-width:450px){.section-disclosure>summary{gap:8px}.section-disclosure>summary .summary-note{max-width:44%;font-size:9px}.project-bar.section-disclosure>.project-heading{flex-wrap:nowrap}.preferences-body>.field-help{line-height:1.6}}
+@media(max-width:450px){.section-disclosure>summary{gap:8px}.section-disclosure>summary .summary-note{max-width:44%;font-size:9px}.project-bar.section-disclosure>.project-heading{flex-wrap:nowrap}}
 .character-voices{margin-top:22px;padding-top:19px;border-top:1px solid var(--line)}
 .voice-list{display:grid;gap:11px;margin-top:13px}
 .voice-card{background:var(--input);border:1px solid var(--line);border-radius:8px;padding:13px}
@@ -254,15 +253,18 @@ audio.asset-preview{width:100%;height:36px;background:transparent}
 .timeline-footer-actions .secondary-button{font-size:11px;min-height:37px}
 @media(max-width:450px){.timeline-editor{padding:11px}.timeline-canvas{min-width:460px}.timeline-footer-actions{align-items:stretch;flex-direction:column}.timeline-edit-controls .field{flex-basis:100%}.timeline-edit-controls .secondary-button{flex:1}.timeline-track-heading{align-items:flex-start;flex-direction:column;gap:4px}}
 
-.workspace-preferences{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 20px;margin:0 0 18px}
-.completion-sound-control{display:flex;align-items:center;gap:10px;max-width:100%}
-.completion-sound-control label{margin:0;white-space:nowrap;font-size:11px;color:var(--muted)}
-.completion-sound-control select{width:145px;font-size:11px;padding-top:8px;padding-bottom:8px}
-.completion-sound-control .secondary-button{min-height:34px;font-size:11px}
-.workspace-preferences>.field-help{margin:0;font-size:10px}
-.completion-sound-status{flex-basis:100%;margin:0;font-size:11px;color:var(--accent)}
-.completion-sound-status:empty{display:none}
-@media(max-width:450px){.completion-sound-control{flex-wrap:wrap;gap:8px}.completion-sound-control select{width:125px}.workspace-preferences>.field-help{line-height:1.6}}
+.preferences-body label{margin:0 0 6px;font-size:11px;color:var(--muted)}
+.notification-sound-picker{display:flex;align-items:center;gap:8px}
+.notification-sound-picker select{min-width:0;flex:1;height:34px;padding:6px 28px 6px 9px;font-size:11px}
+.notification-sound-picker .secondary-button{min-height:34px;padding:6px 10px;font-size:11px}
+.notification-volume-label{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.notification-volume-label output{color:var(--accent);font-size:11px;font-variant-numeric:tabular-nums}
+#notification-volume{display:block;min-height:34px;margin:0;padding:0;accent-color:var(--accent);background:transparent;border:0;cursor:pointer}
+.preferences-body .field-help{margin:5px 0 0;font-size:10px}
+.notification-sound-status{grid-column:1/-1;margin:0;font-size:11px;color:var(--accent)}
+.notification-sound-status:empty{display:none}
+@media(max-width:980px){.preferences-body{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:510px){.preferences-body{grid-template-columns:1fr;gap:12px}}
 
 /* The divider replaces the desktop gap, keeping both panels inside the workspace. */
 .workspace{grid-template-columns:minmax(0,var(--brief-width,1fr)) 20px minmax(0,var(--output-width,1fr));gap:0}

@@ -43,13 +43,25 @@ function library() {
 
 async function createUI({ store = library(), available = true, videoDuration = 10, videoFailure = false, collapsible = false } = {}) {
   // Spy on successful app actions without pretending to verify real audio playback.
-  const sounds = { value: 'none', calls: 0, completed: [], previews: [] };
+  const sounds = { selected: { completion: 'none', error: 'none', repair: 'none' }, volume: 100, calls: 0, completed: [], previews: [] };
   const createCompletionSounds = () => ({
-    get value() { return sounds.value; },
-    select(value) { sounds.value = value; return value; },
+    choices: [],
+    getChoice(event) { return sounds.selected[event]; },
+    select(event, value) { sounds.selected[event] = value; return value; },
+    get volume() { return sounds.volume; },
+    setVolume(value) { sounds.volume = value; },
     unlock: async () => true,
-    play() { sounds.calls++; if (sounds.value === 'none') return false; sounds.completed.push(sounds.value); return true; },
-    async preview() { if (sounds.value === 'none') return false; sounds.previews.push(sounds.value); return true; },
+    play(event) {
+      sounds.calls++;
+      if (sounds.volume === 0 || sounds.selected[event] === 'none') return false;
+      sounds.completed.push(sounds.selected[event]);
+      return true;
+    },
+    async preview(event) {
+      if (sounds.volume === 0 || sounds.selected[event] === 'none') return false;
+      sounds.previews.push(sounds.selected[event]);
+      return true;
+    },
   });
   const downloads = [];
   const blobs = new Map();

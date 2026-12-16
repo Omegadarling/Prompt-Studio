@@ -8,6 +8,7 @@ import { createCompletionSounds } from '/completion-sounds.js';
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+const soundEvents = ['completion', 'error', 'repair'];
 const els = Object.fromEntries([
   'rewrite-form', 'input-fields', 'prompt', 'mode', 'duration', 'reference-field',
   'reference-notes', 'reference-label', 'reference-help', 'creativity', 'creativity-help', 'audio',
@@ -42,14 +43,15 @@ const els = Object.fromEntries([
   'project-delete-confirmation', 'project-delete-message', 'project-delete-confirm', 'project-delete-cancel',
   'output-script-view', 'output-timeline-view', 'script-view-button', 'timeline-view-button',
   'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-apply', 'timeline-discard',
-  'completion-sound', 'completion-sound-preview', 'completion-sound-status',
+  ...soundEvents.flatMap(event => [`${event}-sound`, `${event}-sound-preview`]),
+  'notification-volume', 'notification-volume-value', 'notification-sound-status',
   'repair-panel', 'repair-guidance', 'repair-guidance-label', 'repair-help', 'repair-edit-toggle', 'repair-button', 'repair-status', 'repair-undo', 'literal-result-help',
   'video-summary-add', 'video-summary-input', 'video-summary-status', 'video-summary-preview',
   'video-summary-text', 'video-summary-use', 'video-summary-dismiss',
   'voice-suggestions', 'voice-suggestions-list', 'voice-suggestions-add', 'voice-suggestions-dismiss', 'voice-suggestions-status',
 ].map((id) => [id, $(id)]));
 
-const completionSounds = createCompletionSounds();
+const notificationSounds = createCompletionSounds();
 // Match the local script budget in server.mjs and the local provider adapters.
 // Media analysis and explicit repairs retain their separate request limits.
 const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
@@ -185,7 +187,7 @@ const timelineEditor = createTimelineEditor({
     markChanged();
     announce('Timeline changes applied to the script. Checking its format.');
     Promise.resolve().then(() => validate({ useResultSettings: true, timelineOptions }));
-    completionSounds.play();
+    notificationSounds.play('completion');
   },
   onChange() {
     if (timelineEditor.dirty) {
@@ -222,7 +224,7 @@ function markProjectChanged() {
 // Capture drafts directly: getInput() deliberately excludes inactive settings/cards.
 function snapshotProject() {
   return {
-    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.29.0',
+    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.30.0',
     name: els['project-name'].value.trim() || 'Untitled project',
     fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
     previousH3Mode,
@@ -2007,7 +2009,7 @@ async function generate(event) {
   repairEditRequested = false;
   els['repair-status'].textContent = '';
   clearRepairSummary();
-  void completionSounds.unlock();
+  void notificationSounds.unlock();
   revision += 1;
   updateActions();
   const usesLocalProvider = ['ollama', 'lmstudio'].includes(savedConnection?.kind);
@@ -2057,12 +2059,13 @@ async function generate(event) {
       : result.subjectRepair?.applied ? `${readyMessage}. Subject IDs and reference lists were fixed automatically; review the result.`
       : result.repair?.applied ? `${readyMessage}. One automatic format correction was applied; review, edit, and copy the result.` : `${readyMessage} to review, edit, and copy.`);
     finishGenerationProgress(null, result);
-    completionSounds.play();
+    notificationSounds.play('completion');
   } catch (error) {
     finishGenerationProgress(error);
     refreshConnection = error.code === 'connection_changed';
     showError(error.message);
     announce('Your brief and previous result have been kept.');
+    notificationSounds.play('error');
   } finally {
     generating = false; updateActions();
     if (refreshConnection) await loadStatus();
@@ -2113,7 +2116,7 @@ async function repairIssues() {
   repairing = true;
   generating = true;
   clearRepairSummary();
-  void completionSounds.unlock();
+  void notificationSounds.unlock();
   const usesLocalProvider = ['ollama', 'lmstudio'].includes(savedConnection?.kind);
   els['repair-status'].textContent = `${editingOnly
     ? 'AI is applying your requested adjustment. Your existing draft is kept until the edit is ready.'
@@ -2149,6 +2152,7 @@ async function repairIssues() {
         ? 'AI returned the same result. Your draft is unchanged; add guidance or edit it yourself.'
         : 'AI could not apply a useful fix. Your draft is unchanged; add guidance or edit the remaining issues yourself.'}${leftAlone}`;
       announce(els['validation-repair-summary'].textContent);
+      notificationSounds.play('repair');
       return;
     }
     const parts = result.storyboardInputs;
@@ -2162,6 +2166,7 @@ async function repairIssues() {
       updateStoryboardPresentation();
       els['repair-status'].textContent = 'AI returned the same result. Your draft is unchanged; add guidance or edit it yourself.';
       announce(els['validation-repair-summary'].textContent);
+      notificationSounds.play('repair');
       return;
     }
     repairUndo = previous;
@@ -2186,12 +2191,13 @@ async function repairIssues() {
     const remaining = result.validation.errors.length;
     els['repair-status'].textContent = `${els['validation-repair-summary'].textContent}${leftAlone} Review ${remaining ? 'the remaining issues and' : 'the creative intent and any'} notes. You can undo this fix.`;
     announce(els['repair-status'].textContent);
-    completionSounds.play();
+    notificationSounds.play('repair');
   } catch (error) {
     refreshConnection = error.code === 'connection_changed';
     if (!stale()) {
       els['repair-status'].textContent = 'The fix could not be applied. Your draft and guidance have been kept.';
       showError(error.message);
+      notificationSounds.play('error');
     }
   } finally {
     repairing = false;
@@ -2630,30 +2636,61 @@ function initializeWorkspaceSplit() {
   render();
 }
 
-function initializeCompletionSoundControls() {
-  const select = els['completion-sound'];
-  const preview = els['completion-sound-preview'];
-  const status = els['completion-sound-status'];
+function initializeNotificationSoundControls() {
+  const volume = els['notification-volume'];
+  const volumeValue = els['notification-volume-value'];
+  const status = els['notification-sound-status'];
   let previewRequest = 0;
-  select.value = completionSounds.value;
-  preview.disabled = completionSounds.value === 'none';
-  select.addEventListener('change', () => {
+
+  function clearPreviewStatus() {
     previewRequest += 1;
-    select.value = completionSounds.select(select.value);
-    preview.disabled = completionSounds.value === 'none';
     status.textContent = '';
-    void completionSounds.unlock();
-  });
-  preview.addEventListener('click', async () => {
-    if (completionSounds.value === 'none') return;
-    const request = ++previewRequest;
-    status.textContent = '';
-    const played = await completionSounds.preview();
-    if (!played && request === previewRequest && completionSounds.value !== 'none') status.textContent = 'Sound could not play. Check that this browser allows audio, then try Preview again.';
+  }
+
+  function renderVolume() {
+    volume.value = String(notificationSounds.volume);
+    const percent = `${notificationSounds.volume}%`;
+    volumeValue.textContent = percent;
+    volume.setAttribute('aria-valuetext', percent);
+    for (const event of soundEvents) {
+      els[`${event}-sound-preview`].disabled = notificationSounds.volume === 0 || notificationSounds.getChoice(event) === 'none';
+    }
+  }
+
+  for (const event of soundEvents) {
+    const select = els[`${event}-sound`];
+    const preview = els[`${event}-sound-preview`];
+    select.replaceChildren(...notificationSounds.choices.map(({ value, label }) => {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      return option;
+    }));
+    select.value = notificationSounds.getChoice(event);
+    select.addEventListener('change', () => {
+      clearPreviewStatus();
+      select.value = notificationSounds.select(event, select.value);
+      preview.disabled = notificationSounds.volume === 0 || select.value === 'none';
+      void notificationSounds.unlock();
+    });
+    preview.addEventListener('click', async () => {
+      if (preview.disabled) return;
+      clearPreviewStatus();
+      const request = previewRequest;
+      const played = await notificationSounds.preview(event);
+      if (played === false && request === previewRequest) status.textContent = 'Sound could not play. Check that this browser allows audio, then try Preview again.';
+    });
+  }
+
+  renderVolume();
+  volume.addEventListener('input', () => {
+    clearPreviewStatus();
+    notificationSounds.setVolume(Number(volume.value));
+    renderVolume();
   });
   // Unlock during a gesture so a long-running action can sound when it finishes.
-  document.addEventListener('pointerdown', () => { void completionSounds.unlock(); }, { capture: true, passive: true });
-  document.addEventListener('keydown', () => { void completionSounds.unlock(); }, { capture: true });
+  document.addEventListener('pointerdown', () => { void notificationSounds.unlock(); }, { capture: true, passive: true });
+  document.addEventListener('keydown', () => { void notificationSounds.unlock(); }, { capture: true });
 }
 
 // Collapsible sections: view preferences only, separate from project contents.
@@ -2724,7 +2761,7 @@ function initializeCollapsibleSections() {
 initializeCollapsibleSections();
 // End collapsible section controller.
 
-initializeCompletionSoundControls();
+initializeNotificationSoundControls();
 initializeWorkspaceSplit();
 renderCharacterVoices();
 updateMode();

@@ -1,6 +1,13 @@
 # Prompt Studio — project notes
 
-Version: 1.29.0. Read this file before editing or adding features. If `LOCAL_NOTES.md` is present, read it for private deployment history and machine-specific decisions. Keep that file, runtime state, credentials, personal launchers, and deployment receipts out of the public repository.
+Version 1.30.0. Read this file before editing or adding features. If `LOCAL_NOTES.md` is present, read it for private deployment history and machine-specific decisions. Keep that file, runtime state, credentials, personal launchers, and deployment receipts out of the public repository.
+
+## Notification sounds (1.30.0)
+
+- `public/completion-sounds.js` is the shared catalog and Web Audio player. Each of completion, error, and repair has a selectable cue and Preview in Workspace preferences. The shared 0–400% volume scales the note envelopes. At 100% the older cues retain their levels. The overlap of all notes in a cue must stay below full scale at 400%. New cues replace active ones.
+- Preferences use `prompt-studio:notification-sounds:v1` in browser storage. An active choice under `prompt-studio:completion-sound:v1` supplies the initial completion cue, Double beep for errors, and Resolve for repair. An absent or muted legacy choice starts with all cues off. Preference changes are silent and outside project and dirty state.
+- Accepted generation and changed timeline Apply play the completion cue. A failed generation or repair request plays the error cue. A current repair result plays the repair cue, including an unchanged draft or a partial fix. Format checks, stale repair responses, opening projects, and Undo stay quiet. Cue selection follows the user's current settings when work finishes.
+- Unlock the single audio context from a user gesture. Suspended audio skips automatic cues. Preference changes and later playback invalidate pending previews, and a superseded preview cannot publish an audio error.
 
 ## Timeline: start and end for every action (1.29.0)
 
@@ -112,7 +119,7 @@ Node.js 22+ runs the server and CLI with no npm dependencies. `npm start` serves
 | `projects.mjs` | Versioned portable project schema; bounded validation that preserves unfinished drafts and embedded original reference media. |
 | `timeline.mjs` | Pure browser-compatible timing parser, immutable retime/resize/reorder in sequence or independent mode, conservative source-preserving Apply. |
 | `public/timeline-editor.js` | Staged timeline interaction controller, handles, selection and accessible controls. |
-| `public/completion-sounds.js` | Browser-local optional completion cues, synthesized Web Audio, gesture unlock and safe silent fallback. |
+| `public/completion-sounds.js` | Browser-local notification cues and volume, synthesized Web Audio, and gesture unlock. |
 | `project-store.mjs` | Browser-local named projects in IndexedDB; atomic saves, listing, and reopening without inference. |
 | `prompting.mjs` | H3 normalization, compact mode-specific instructions, keyframe alignment, and structural checks. |
 | `format-output.mjs` | Shared output-only formatting pipeline: summary prefixes, speaker IDs, then selected voice directions. |
@@ -158,8 +165,7 @@ Node.js 22+ runs the server and CLI with no npm dependencies. `npm start` serves
 - Build options before setting the native select value. Preserve a missing saved/current model as an explicitly labeled option, keep default-tag aliases unchanged to avoid false dirty state, and offer manual entry separately. OpenRouter keeps its text input. Disable hidden input/select controls so native form validation does not block the visible flow. Refresh may return installed models even when the previously selected model is unavailable; list discovery and selected-model readiness are different states.
 - Clear choices immediately when the node address/provider changes. Reject late test responses if the connection draft changed. Status/save may update the actual saved connection identity but must preserve newer unsaved form edits. Model selection/list reads do not change scene state or run inference. Existing provider code excludes cloud-backed tags; no new backend endpoint is needed.
 
-- Completion sound (1.11.0) offers None (default), Chime, Bell, Soft pop and Arcade with explicit Preview. Persist only the selection under prompt-studio:completion-sound:v1 outside project/dirty state. Selection and loading stay silent. Play once after accepted H3/storyboard output or a changed timeline onApply; never from generic announcements, validation, clicks, failures, no-op Apply or Discard. Completion signals finished work, not a clean validation result.
-- Audio uses one lazy Web Audio context, unlocked during a user gesture before asynchronous work. Failed/blocked audio must not fail the action. Do not queue a missed completion while suspended; later gestures must not replay stale cues. Preview cancellation also needs a UI request guard so changing choices cannot show an old playback error. Include completion-sounds.js in browser routes and private release requirements.
+- Notification sounds are configured in Workspace preferences. See the 1.30.0 notes for cue routing and migration. Include `completion-sounds.js` in browser routes and private release requirements.
 
 - Version 1.10.1 uses the full browser width with 30px desktop side gutters. Keep .app-shell fluid without max-width caps, including in wide-screen media queries. Preserve the adjustable two-column grid and <=700px mobile stacking; the splitter measures the actual workspace width.
 

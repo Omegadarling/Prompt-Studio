@@ -12,16 +12,24 @@ const html = await readFile(new URL('../public/index.html', import.meta.url), 'u
 
 // Execute shipped event handlers against a small DOM with deferred synthetic API responses.
 async function createUI(providerKind = 'ollama', { clipboardAvailable = true, available = true, models = [], model = 'fixture', statusOverride = {}, virtualClock = false } = {}) {
-  // Spy only on the app's completion boundary; synthesis/storage are tested separately.
-  const sounds = { value: 'none', calls: 0, completed: [], previews: [] };
+  // Record which cue each finished action requests. Synthesis is tested separately.
+  const sounds = { selected: { completion: 'none', error: 'none', repair: 'none' }, volume: 100, events: [], completed: [], previews: [], get calls() { return this.events.length; } };
   const createCompletionSounds = () => ({
-    get value() { return sounds.value; },
-    select(value) { sounds.value = value; return value; },
+    choices: [],
+    getChoice(event) { return sounds.selected[event]; },
+    select(event, value) { sounds.selected[event] = value; return value; },
+    get volume() { return sounds.volume; },
+    setVolume(value) { sounds.volume = value; },
     unlock: async () => true,
-    play() { sounds.calls++; if (sounds.value === 'none') return false; sounds.completed.push(sounds.value); return true; },
-    async preview() {
-      if (sounds.value === 'none') return false;
-      sounds.previews.push(sounds.value);
+    play(event) {
+      sounds.events.push(event);
+      if (sounds.volume === 0 || sounds.selected[event] === 'none') return false;
+      sounds.completed.push(sounds.selected[event]);
+      return true;
+    },
+    async preview(event) {
+      if (sounds.volume === 0 || sounds.selected[event] === 'none') return false;
+      sounds.previews.push(sounds.selected[event]);
       return sounds.previewResult ? sounds.previewResult() : true;
     },
   });
@@ -363,7 +371,7 @@ test('an applied AI fix replaces the issue list and summarizes resolved and rema
     { errors: ['Missing music field.'], warnings: ['Fresh timing review note.'] },
     { errors: [], warnings: [] },
   ]) {
-    const ui = await createUI(); ui.set('completion-sound', 'bell');
+    const ui = await createUI(); ui.set('repair-sound', 'resolve');
     ui.set('prompt', 'A ceramic robot waves.', 'input'); ui.set('output', 'Original draft.', 'input');
     await checkRepairDraft(ui, before);
     assert.match(ui.get('validation-description').textContent, /3 issues need attention/);
@@ -380,7 +388,8 @@ test('an applied AI fix replaces the issue list and summarizes resolved and rema
     assert.match(summary.textContent, /applied/i);
     assert.match(summary.textContent, new RegExp(`${3 - after.errors.length} (?:format )?issues? (?:fixed|resolved)`, 'i'));
     assert.match(summary.textContent, after.errors.length ? /1 (?:format )?issue remains/i : /(?:no|0) (?:format )?issues remain/i);
-    assert.equal(ui.sounds.calls, 1);
+    assert.deepEqual(ui.sounds.events, ['repair']);
+    assert.deepEqual(ui.sounds.completed, ['resolve']);
     await ui.click('repair-undo');
     assert.equal(ui.get('output').value, 'Original draft.');
     assert.deepEqual(renderedIssues(ui, 'validation-errors'), before.errors);
@@ -500,7 +509,7 @@ test('rejected, unchanged, and identical-pair AI replies refresh checks for the 
     assert.match(summary.textContent, /2.*remain|remain.*2/i);
     assert.equal(ui.get('repair-undo').hidden, true);
     assert.equal(ui.get('repair-button').disabled, false, 'Fresh remaining issues can be addressed by another explicit click');
-    assert.equal(ui.sounds.calls, soundsBefore);
+    assert.deepEqual(ui.sounds.events.slice(soundsBefore), ['repair']);
     assert.equal(ui.requests.length, 2);
   }
 });
@@ -689,7 +698,7 @@ test('AI repair uses the displayed H3 result settings and preserves the source, 
   assert.match(nodes(ui.get('validation-details')).map(node => node.textContent).join(' '), /missing format field/);
 });
 
-test('failed, malformed, unchanged, and regressing AI repairs preserve both storyboard outputs and guidance silently', async () => {
+test('failed and unchanged AI repairs preserve the draft and use their respective cues', async () => {
   for (const [label, result, ok] of [
     ['provider failure', { error: 'Synthetic repair failure.' }, false],
     ['missing result', {}, true],
@@ -700,7 +709,10 @@ test('failed, malformed, unchanged, and regressing AI repairs preserve both stor
     ['regression', repairResult({ ...storyboardResult(), validation: repairIssues, repair: { accepted: false, changed: false, reason: 'regression' } }), true],
     ['unchanged', repairResult({ ...storyboardResult(), validation: repairIssues, repair: { accepted: false, changed: false, reason: 'unchanged' } }), true],
   ]) {
-    const ui = await createUI(); ui.set('completion-sound', 'chime');
+    const ui = await createUI();
+    ui.set('completion-sound', 'chime');
+    ui.set('error-sound', 'double-beep');
+    ui.set('repair-sound', 'resolve');
     ui.set('output-format', 'storyboard'); ui.set('prompt', 'A red robot waves.', 'input'); addPicture(ui);
     const generating = ui.generate();
     ui.finish(0, storyboardResult({ validation: repairIssues, storyboardReport: 'Original timing report.' })); await generating;
@@ -714,7 +726,9 @@ test('failed, malformed, unchanged, and regressing AI repairs preserve both stor
     assert.equal(ui.get('storyboard-report').textContent, 'Original timing report.', label);
     assert.equal(ui.get('repair-guidance').value, 'Preserve the identity and ending.', label);
     assert.equal(ui.get('repair-undo').hidden, true, label);
-    assert.equal(ui.sounds.calls, soundsBefore, label);
+    const finished = label === 'regression' || label === 'unchanged';
+    assert.deepEqual(ui.sounds.events.slice(soundsBefore), [finished ? 'repair' : 'error'], label);
+    assert.deepEqual(ui.sounds.completed, ['chime', finished ? 'resolve' : 'double-beep'], label);
     assert.equal(ui.get('repair-button').disabled, false, label);
     assert.equal(ui.requests.length, 2, 'A failed repair never silently retries');
   }
@@ -794,7 +808,7 @@ test('completion sounds wait for accepted H3 or storyboard output and play once 
   }
 });
 
-test('failed and malformed generation responses never play a completion cue', async () => {
+test('failed and malformed generation responses play only the selected error cue', async () => {
   for (const [outputFormat, result, ok] of [
     ['h3', { error: 'Synthetic failure' }, false],
     ['h3', { text: '', validation: valid }, true],
@@ -802,17 +816,19 @@ test('failed and malformed generation responses never play a completion cue', as
     ['storyboard', storyboardResult({ storyboardInputs: { shared_continuity: 'A robot.', script: '' } }), true],
   ]) {
     const ui = await createUI(); ui.set('completion-sound', 'bell');
+    ui.set('error-sound', 'double-beep');
     ui.get('prompt').value = 'A robot waves.';
     ui.get('output').value = 'Previous output';
     if (outputFormat === 'storyboard') { ui.set('output-format', 'storyboard'); addPicture(ui); }
     const pending = ui.generate(); ui.finish(0, result, ok); await pending;
-    assert.equal(ui.sounds.calls, 0);
+    assert.deepEqual(ui.sounds.events, ['error']);
+    assert.deepEqual(ui.sounds.completed, ['double-beep']);
     assert.equal(ui.get('output').value, 'Previous output');
     assert.equal(ui.get('error-message').hidden, false);
   }
 });
 
-test('None remains silent and Preview is the only preference action that auditions a sound', async () => {
+test('each cue has a Preview and changing the shared volume stays silent', async () => {
   const ui = await createUI();
   assert.equal(ui.get('completion-sound-preview').disabled, true);
   ui.set('completion-sound', 'pop');
@@ -821,12 +837,24 @@ test('None remains silent and Preview is the only preference action that auditio
   await ui.click('completion-sound-preview');
   assert.deepEqual(ui.sounds.previews, ['pop']);
   assert.equal(ui.sounds.calls, 0);
+  ui.set('error-sound', 'double-beep');
+  ui.set('repair-sound', 'resolve');
+  ui.set('notification-volume', '0', 'input');
+  assert.equal(ui.get('notification-volume-value').textContent, '0%');
+  for (const event of ['completion', 'error', 'repair']) assert.equal(ui.get(`${event}-sound-preview`).disabled, true);
+  ui.set('notification-volume', '350', 'input');
+  assert.equal(ui.get('notification-volume-value').textContent, '350%');
+  assert.equal(ui.get('notification-volume').attributes['aria-valuetext'], '350%');
+  assert.deepEqual(ui.sounds.previews, ['pop'], 'Moving the slider plays no sound');
+  await ui.click('error-sound-preview');
+  await ui.click('repair-sound-preview');
+  assert.deepEqual(ui.sounds.previews, ['pop', 'double-beep', 'resolve']);
   ui.set('completion-sound', 'none');
   assert.equal(ui.get('completion-sound-preview').disabled, true);
   ui.get('prompt').value = 'A robot waves.';
   const pending = ui.generate(); ui.finish(0, { text: 'A finished draft.', validation: valid }); await pending;
   assert.deepEqual(ui.sounds.completed, []);
-  assert.deepEqual(ui.sounds.previews, ['pop']);
+  assert.deepEqual(ui.sounds.previews, ['pop', 'double-beep', 'resolve']);
 });
 
 test('cancelled previews cannot publish stale playback errors after selection changes or a newer preview', async () => {
@@ -837,16 +865,16 @@ test('cancelled previews cannot publish stale playback errors after selection ch
   const first = ui.click('completion-sound-preview');
   ui.set('completion-sound', 'bell');
   pending.shift()(false); await first;
-  assert.equal(ui.get('completion-sound-status').textContent, '', 'Changing the sound cancels the old preview status');
+  assert.equal(ui.get('notification-sound-status').textContent, '', 'Changing the sound cancels the old preview status');
   const older = ui.click('completion-sound-preview');
   const newer = ui.click('completion-sound-preview');
   const finishOlder = pending.shift(); const finishNewer = pending.shift();
   finishNewer(true); await newer;
   finishOlder(false); await older;
-  assert.equal(ui.get('completion-sound-status').textContent, '', 'A cancelled older preview cannot overwrite a newer success');
+  assert.equal(ui.get('notification-sound-status').textContent, '', 'A cancelled older preview cannot overwrite a newer success');
   const blocked = ui.click('completion-sound-preview');
   pending.shift()(false); await blocked;
-  assert.match(ui.get('completion-sound-status').textContent, /could not play/i, 'The current blocked preview still explains its failure');
+  assert.match(ui.get('notification-sound-status').textContent, /could not play/i, 'The current blocked preview still explains its failure');
 });
 
 test('Fluff up is discoverable beside the brief while faithful remains the default', async () => {
@@ -1390,7 +1418,7 @@ test('generation stream handles split UTF-8, split JSON lines, coalesced events,
   assert.equal(ui.sounds.calls, 1);
 });
 
-test('streamed errors keep the previous output and mark the active stage stopped without a completion sound', async () => {
+test('streamed errors mark the active stage stopped and play the error cue', async () => {
   const ui = await createUI();
   ui.set('prompt', 'A ceramic fox waits.', 'input');
   ui.set('output', 'Keep this output.', 'input');
@@ -1407,7 +1435,7 @@ test('streamed errors keep the previous output and mark the active stage stopped
   assert.equal(ui.get('generation-progress-detail').textContent, 'The selected model stopped before finishing.');
   assert.equal(ui.get('error-message').textContent, 'The selected model stopped before finishing.');
   assert.equal(ui.get('generate-button').disabled, false);
-  assert.equal(ui.sounds.calls, 0);
+  assert.deepEqual(ui.sounds.events, ['error']);
   assert.equal(ui.requests.length, 1, 'An error does not trigger an automatic retry');
   assert.equal(stream.cancelled(), true);
 });
@@ -1428,7 +1456,7 @@ test('truncated and malformed generation streams fail safely rather than replaci
     assert.equal(ui.get('output').value, 'Previous output.');
     assert.match(ui.get('error-message').textContent, expected);
     assert.equal(ui.get('generation-progress').dataset.state, 'error');
-    assert.equal(ui.sounds.calls, 0);
+    assert.deepEqual(ui.sounds.events, ['error']);
     assert.equal(ui.requests.length, 1);
   }
 });
@@ -1448,7 +1476,7 @@ test('a terminal storyboard response is only marked ready after its required inp
   assert.equal(ui.get('shared-continuity-output').value, 'Previous continuity.');
   assert.equal(ui.get('generation-progress').dataset.state, 'error');
   assert.match(ui.get('error-message').textContent, /separate storyboard inputs/i);
-  assert.equal(ui.sounds.calls, 0);
+  assert.deepEqual(ui.sounds.events, ['error']);
 });
 
 test('legacy JSON replies remain compatible with the progress UI without resending generation', async () => {
@@ -1540,7 +1568,7 @@ test('a stalled generation stream still times out after thirty minutes and clean
   assert.equal(ui.get('generation-progress').dataset.state, 'error');
   assert.equal(ui.get('generation-progress-wait').hidden, true);
   assert.equal(ui.pendingTimers(), 0);
-  assert.equal(ui.sounds.calls, 0);
+  assert.deepEqual(ui.sounds.events, ['error']);
   assert.equal(ui.requests.length, 1);
 });
 
@@ -1701,6 +1729,7 @@ test('a streamed AI fix that keeps nothing explains each part, and a streamed fa
       ? 'The fix could not be applied. Your draft and guidance have been kept.'
       : "AI could not apply a useful fix. Your draft is unchanged; add guidance or edit the remaining issues yourself. Chunk 1 was left as it was: the model's changes did not pass the format checks.", kind);
     if (kind === 'failed') assert.equal(ui.get('error-message').textContent, 'OpenAI did not return a complete rewrite.');
+    assert.deepEqual(ui.sounds.events, ['completion', kind === 'failed' ? 'error' : 'repair']);
     assert.equal(ui.requests.length, 2);
   }
 });
@@ -1785,7 +1814,7 @@ test('a failed storyboard formatting correction preserves both previous outputs 
   assert.equal(progressRows(ui).at(-1).dataset.state, 'error');
   assert.equal(ui.get('generation-progress-wait').hidden, true);
   assert.equal(ui.get('generate-button').disabled, false);
-  assert.equal(ui.sounds.calls, 0);
+  assert.deepEqual(ui.sounds.events, ['error']);
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.pendingTimers(), 0);
 });

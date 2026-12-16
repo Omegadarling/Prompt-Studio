@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#171918">
-  <title>Prompt Studio · 1.29.0</title>
+  <title>Prompt Studio · 1.30.0</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%23e9b96e'/%3E%3Ctext x='24' y='31' text-anchor='middle' font-family='Arial' font-weight='bold' font-size='23' fill='%23171918'%3EPS%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" type="module"></script>
@@ -15,7 +15,7 @@
   <div class="app-shell">
     <header class="masthead">
       <a class="brand" href="/" aria-label="Prompt Studio home"><span class="brand-mark" aria-hidden="true">PS<span></span></span><span>Prompt Studio</span></a>
-      <div class="version"><span id="hosting-label">PROMPT WORKSPACE</span> <span class="dot" aria-hidden="true"></span> <span id="version">v1.29.0</span></div>
+      <div class="version"><span id="hosting-label">PROMPT WORKSPACE</span> <span class="dot" aria-hidden="true"></span> <span id="version">v1.30.0</span></div>
     </header>
 
     <main>
@@ -58,11 +58,38 @@
       </details>
 
       <details class="workspace-preferences section-disclosure" id="preferences-section" data-collapse-key="preferences" open>
-        <summary><span>Workspace preferences</span><span class="summary-note">Completion sound</span></summary>
+        <summary><span>Workspace preferences</span><span class="summary-note">Notification sounds</span></summary>
         <div class="preferences-body">
-        <div class="completion-sound-control"><label for="completion-sound">Completion sound</label><select id="completion-sound" aria-describedby="completion-sound-help"><option value="none">None</option><option value="chime">Chime</option><option value="bell">Bell</option><option value="pop">Soft pop</option><option value="arcade">Arcade</option></select><button type="button" class="secondary-button" id="completion-sound-preview" disabled>Preview</button></div>
-        <p class="field-help" id="completion-sound-help">After building a script, applying timeline edits, or an AI fix. Saved in this browser.</p>
-        <p class="completion-sound-status" id="completion-sound-status" role="status" aria-live="polite"></p>
+          <div class="notification-sound-control">
+            <label for="completion-sound">Completion sound</label>
+            <div class="notification-sound-picker">
+              <select id="completion-sound" aria-describedby="completion-sound-help"><option value="none">None</option></select>
+              <button type="button" class="secondary-button" id="completion-sound-preview" aria-label="Preview completion sound" disabled>Preview</button>
+            </div>
+            <p class="field-help" id="completion-sound-help">Script ready or timeline edits applied.</p>
+          </div>
+          <div class="notification-sound-control">
+            <label for="error-sound">Error sound</label>
+            <div class="notification-sound-picker">
+              <select id="error-sound" aria-describedby="error-sound-help"><option value="none">None</option></select>
+              <button type="button" class="secondary-button" id="error-sound-preview" aria-label="Preview error sound" disabled>Preview</button>
+            </div>
+            <p class="field-help" id="error-sound-help">Generation or AI fix failed.</p>
+          </div>
+          <div class="notification-sound-control">
+            <label for="repair-sound">Fix with AI finished</label>
+            <div class="notification-sound-picker">
+              <select id="repair-sound" aria-describedby="repair-sound-help"><option value="none">None</option></select>
+              <button type="button" class="secondary-button" id="repair-sound-preview" aria-label="Preview AI fix sound" disabled>Preview</button>
+            </div>
+            <p class="field-help" id="repair-sound-help">AI fix returned a result.</p>
+          </div>
+          <div class="notification-volume-control">
+            <div class="notification-volume-label"><label for="notification-volume">Sound volume</label><output id="notification-volume-value" for="notification-volume" aria-hidden="true">100%</output></div>
+            <input id="notification-volume" type="range" min="0" max="400" step="5" value="100" aria-describedby="notification-volume-help">
+            <p class="field-help" id="notification-volume-help">100% matches the original level.</p>
+          </div>
+          <p class="notification-sound-status" id="notification-sound-status" role="status" aria-live="polite"></p>
         </div>
       </details>
 
