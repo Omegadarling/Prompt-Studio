@@ -1,39 +1,19 @@
 import { normalizeInput, buildMessages, validateOutput, rewriteInstructionRules, REWRITE_PRESERVATION_SCOPE, maskQuotedTiming } from './prompting.mjs';
 import { checkCharacterVoices } from './voices.mjs';
+import { FPS, OVERLAP, storyboardPlan, normalizeFrames } from './storyboard-plan.mjs';
+import { frameReport, frameEditRules, frameWarnings } from './storyboard-frames.mjs';
 
 export const STORYBOARD_FIELDS = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
-const FPS = 24;
-const OVERLAP = 22;
-
-// Match Python round() in the installed Director, including half-to-even ties.
-function roundEven(value) {
-  const floor = Math.floor(value);
-  return value - floor === 0.5 ? floor + floor % 2 : Math.round(value);
-}
-
-export function storyboardPlan(options = {}) {
-  const secondsPerChunk = options.secondsPerChunk ?? 10;
-  const chunkCount = options.chunkCount ?? 4;
-  if (typeof secondsPerChunk !== 'number' || !Number.isFinite(secondsPerChunk) || secondsPerChunk <= 0 || secondsPerChunk > 15) throw new Error('Seconds per chunk must be greater than 0 and at most 15.');
-  if (!Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 8) throw new Error('Choose 1 through 8 storyboard chunks.');
-  const frames = Math.max(39, Math.min(362, 17 * Math.ceil((roundEven(secondsPerChunk * FPS) - 5) / 17) + 5));
-  const chunks = Array.from({ length: chunkCount }, (_, i) => {
-    const sampleStartFrame = i * (frames - OVERLAP);
-    const startFrame = sampleStartFrame + (i ? OVERLAP : 0);
-    return { index: i + 1, sampleStartFrame, startFrame, endFrame: sampleStartFrame + frames,
-      globalStart: startFrame / FPS, globalEnd: (sampleStartFrame + frames) / FPS,
-      localStart: (i ? OVERLAP : 0) / FPS, localEnd: frames / FPS };
-  });
-  return { secondsPerChunk, chunkCount, frames, fps: FPS, overlap: OVERLAP, totalFrames: chunks.at(-1).endFrame,
-    duration: chunks.at(-1).globalEnd, chunks };
-}
+export { storyboardPlan, jobPlan } from './storyboard-plan.mjs';
 
 export function normalizeJob(raw) {
   if (raw?.outputFormat !== undefined && !['h3', 'storyboard'].includes(raw.outputFormat)) throw new Error('Choose H3 prompt or ComfyUI Storyboard Director output.');
   if (raw?.outputFormat !== 'storyboard') return normalizeInput(raw);
   if (raw.storyboard !== undefined && (!raw.storyboard || typeof raw.storyboard !== 'object' || Array.isArray(raw.storyboard))) throw new Error('Storyboard settings must contain secondsPerChunk and chunkCount.');
   const plan = storyboardPlan(raw.storyboard);
-  const input = normalizeInput({ ...raw, mode: 'reference', duration: plan.frames / FPS });
+  // Frames are timed on the whole video's clock, so they are placed before the single chunk is checked.
+  const frames = normalizeFrames(raw.frames, plan.duration, plan.chunks.slice(1).map(chunk => chunk.globalStart));
+  const input = normalizeInput({ ...raw, frames, mode: 'reference', duration: plan.frames / FPS });
   if (input.assets?.some(a => a.type !== 'picture') || /<(?:Audio|Video)\s+\d+>|\b(?:Audio|Video)\s*\d+\s*:/i.test(input.referenceNotes)) throw new Error('This storyboard preset connects global Picture references. Use picture assets here; audio/video references require separate connections in ComfyUI.');
   if ((input.assets?.length ?? new Set([...input.referenceNotes.matchAll(/(?:Picture|Image)\s*(\d+)/gi)].map(m => Number(m[1]))).size) > 9 || /(?:Picture|Image)\s*(?:[1-9]\d+)/i.test(input.referenceNotes)) throw new Error('This storyboard workflow supports at most 9 global picture references.');
   return { ...input, outputFormat: 'storyboard', storyboard: { secondsPerChunk: plan.secondsPerChunk, chunkCount: plan.chunkCount } };
@@ -48,6 +28,7 @@ export function storyboardReport(input, { combined = false } = {}) {
     'Shared continuity contains only persistent identity, setting and visual style for every chunk. The [chunk N] sections each contain their own H3 prompt, actions, dialogue and local timing cues.',
     `${plan.frames} sampled frames per chunk at 24 fps. Finished video: ${plan.duration.toFixed(3)} seconds (${plan.totalFrames} frames). Later chunks trim 22 overlap frames.`,
     ...plan.chunks.map(c => `Chunk ${c.index}: final video ${c.globalStart.toFixed(3)}–${c.globalEnd.toFixed(3)}s; new action uses local ${c.localStart.toFixed(3)}–${c.localEnd.toFixed(3)}s.`),
+    ...frameReport(input, plan),
     'Prompt cues are local to each sampled chunk. For a finished-video time, subtract that chunk’s sample start (not its delivered start). Text times guide the model; they do not guarantee frame-exact actions.',
     'Keep global Picture assets in the same numbered workflow slots. Storyboard Image anchors are separate; this script does not wire images or run ComfyUI.'].join('\n');
 }
@@ -60,7 +41,7 @@ export function buildStoryboardMessages(input) {
   messages[0].content += `\n\nCOMPLETE ACTION TIMING FOR EVERY CHUNK\nWhen the brief omits time cues, estimate when EVERY requested action happens across the whole ${plan.duration.toFixed(6)}-second finished story, then assign each event to its appropriate chunk. When only some times are supplied, keep those fixed and estimate only the missing times. Never squeeze the whole story into chunk 1 or repeat it to fill later chunks. Give each successive action its own explicit local start/end seconds or instantaneous onset in that chunk's detailed_description, using three decimals for estimates and retaining supplied precision when converting explicit times. Do not use one broad interval for several sequential actions. Include timing for reactions, spoken lines, requested camera changes and synchronized sounds too. Cover the sequence through its ending with natural pacing; time a sustained action or final hold without inventing extra events. Static composition/appearance prose needs no separate cue. For actions continuing across a join, time only the continuing phase in the next chunk's usable local window, preserving pose and motion rather than restarting the action. Apply the calculated localStart/localEnd bounds for EVERY chunk, including estimated cues; do not put new action into trimmed overlap. Check that every requested event has a cue before returning the script. Guessed seconds are editable scheduling choices, never claims of observed media timing.`;
   if (input.creativity === 'fluff') messages[0].content += '\n\nFLUFF UP FOR STORYBOARD\nExpand the visual description of each chunk individually. Aim for roughly 100–180 words in each detailed_description when constraints allow, instead of the single-clip word target. Keep all chunks within the response budget. Add concrete composition, lighting, texture, atmosphere and mechanics of the already requested action; do not repeat the whole story, introduce extra events, extend its duration or put expansion into shared continuity. Shared continuity remains brief persistent facts, and local event cues, source ownership, exact words and final outcome remain binding.';
   messages[1].content = JSON.stringify({ ...input, timing: 'cued', duration: plan.duration, storyboardPlan: plan });
-  messages[0].content += rewriteInstructionRules(input);
+  messages[0].content += frameEditRules(input) + rewriteInstructionRules(input);
   return messages;
 }
 
@@ -162,6 +143,7 @@ export function validateStoryboard(text, input) {
   for (const match of value.matchAll(/^\s*\[(?:at\b|\d|chunk\b|shared\b)[^\n]*$/gmi)) {
     if (!/^\[(?:shared|chunk [1-8])\]$/.test(match[0].trim())) errors.push('Use only [shared] and [chunk N] top-level headings in this export. Keep local event times inside detailed_description.');
   }
+  warnings.push(...frameWarnings(headings[1] ? value.slice(headings[1].index) : value, input));
   const all = chunkTexts.join('\n');
   const voiceCheck = checkCharacterVoices(narratives.join('\n'), allDefinitions.join('\n'), input.characterVoices ?? [], {
     silent: input.audio === 'silent' || !input.rewriteInstructions && /\b(?:complete|total|absolute) silence\b|\b(?:completely|entirely|fully) silent\b|\bsilent video\b|\bno audio\b/i.test(input.prompt),

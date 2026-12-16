@@ -1,4 +1,4 @@
-import { normalizeJob, storyboardPlan, STORYBOARD_FIELDS, validateStoryboard } from './storyboard.mjs';
+import { normalizeJob, jobPlan, STORYBOARD_FIELDS, validateStoryboard } from './storyboard.mjs';
 import { finalizeOutput, maskQuotedTiming, validateOutput } from './prompting.mjs';
 import { numberAssets } from './assets.mjs';
 import { scanStoryboardSourceTimes } from './storyboard-source-timing.mjs';
@@ -116,9 +116,7 @@ function prepared(raw) {
   if (input.rewriteInstructions?.trim()) fail('Clear script editing instructions to keep the original scene unchanged, or select another creative-freedom option.');
   const units = literalSourceUnits(input.prompt);
   for (const unit of units) spokenQuotationSpans(unit.text);
-  const plan = input.outputFormat === 'storyboard' ? storyboardPlan(input.storyboard) : {
-    duration: input.duration, chunks: [{ index: 1, globalStart: 0, globalEnd: input.duration, sampleStartFrame: 0, localStart: 0, localEnd: input.duration }], fps: 24,
-  };
+  const plan = jobPlan(input);
   for (const cue of scanStoryboardSourceTimes(input.prompt)) {
     if (!Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.end > plan.duration + EPSILON || cue.kind === 'range' && cue.end <= cue.start) fail(`The original timing cue “${cue.raw}” does not fit the ${number(plan.duration)}-second finished duration. Revise the brief or duration; its timing will not be changed.`);
   }

@@ -1,4 +1,4 @@
-import { storyboardPlan } from './storyboard.mjs';
+import { jobPlan } from './storyboard-plan.mjs';
 
 // This is deliberately a narrow source-cue scanner, not a natural-language clock.
 // Numeric facts, relative durations and dialogue cannot establish a global onset.
@@ -104,8 +104,9 @@ function editedSourceCues(cues, instructions) {
 
 /** Validate original user anchors against the actual delivered Director duration. */
 export function assertStoryboardSourceTiming(input) {
-  if (input.outputFormat !== 'storyboard') return [];
-  const plan = storyboardPlan(input.storyboard);
+  const storyboard = input.outputFormat === 'storyboard';
+  if (!storyboard && !input.frames) return [];
+  const plan = jobPlan(input);
   // Expansion-added estimates must never acquire the authority of source timing.
   const cues = editedSourceCues(scanStoryboardSourceTimes(input.originalBrief || input.prompt || ''), input.rewriteInstructions);
   for (const cue of cues) {
@@ -116,6 +117,7 @@ export function assertStoryboardSourceTiming(input) {
       throw new Error(`The story timing cue “${cue.raw}” must end after it starts.${editGuidance(input)}`);
     }
     if (cue.start > plan.duration + EPSILON || cue.end > plan.duration + EPSILON) {
+      if (!storyboard) throw new Error(`The time “${cue.raw}” in your brief is past the end of this ${seconds(plan.duration)}-second video. Make the video longer or change that time.${editGuidance(input)}`);
       throw new Error(`The story timing cue “${cue.raw}” requests ${seconds(Math.max(cue.start, cue.end))} seconds, but this storyboard delivers ${seconds(plan.duration)} seconds after chunk overlap. Add a chunk or revise the source timing; the application will not shorten or move this event.${editGuidance(input)}`);
     }
   }

@@ -36,6 +36,9 @@ export async function rewrite(raw, provider = createProvider(), { onProgress } =
   progress('preparing', 'Preparing your request', 'Checking the brief, selected settings, and output format.');
   const input = normalizeJob(raw);
   const storyboard = input.outputFormat === 'storyboard';
+  // Storyboards, and single clips that follow storyboard pictures, are planned
+  // as data. The application writes the labels, cuts and times itself.
+  const planned = storyboard || Boolean(input.frames);
   const providerKind = provider.settings?.kind ?? provider.kind;
   // Local models may need much longer for large scripts. Cloud adapters retain
   // their existing per-call limits; all passes still share one rewrite budget.
@@ -56,16 +59,16 @@ export async function rewrite(raw, provider = createProvider(), { onProgress } =
       ...(storyboard ? { storyboardReport: storyboardReport(input), storyboardInputs: splitStoryboardText(text) } : {}) };
   }
   // Check original global anchors before an optional expansion or model call.
-  if (storyboard) assertStoryboardSourceTiming(input);
-  let messages = storyboard ? buildStoryboardGenerationMessages(input) : buildMessages(input);
-  const context = { hasRewriteInstructions: Boolean(input.rewriteInstructions), mode: input.mode, creativity: input.creativity, timing: storyboard ? 'cued' : input.timing, ...(storyboard ? { task: 'storyboard-plan', planSchema: storyboardGenerationTransport(input).schema, outputFormat: 'storyboard', chunkCount: input.storyboard.chunkCount, storyboard: input.storyboard } : {}) };
+  if (planned) assertStoryboardSourceTiming(input);
+  let messages = planned ? buildStoryboardGenerationMessages(input) : buildMessages(input);
+  const context = { hasRewriteInstructions: Boolean(input.rewriteInstructions), mode: input.mode, creativity: input.creativity, timing: storyboard ? 'cued' : input.timing, ...(planned ? { task: 'storyboard-plan', planSchema: storyboardGenerationTransport(input).schema } : {}), ...(storyboard ? { outputFormat: 'storyboard', chunkCount: input.storyboard.chunkCount, storyboard: input.storyboard } : {}) };
   // A typed plan already owns identities, voices and grammar. Running the
   // heuristic legacy prose normalizer again could invent a second speaker ID.
   const subjectFixes = new Set();
   const formatFixes = new Set();
   let subjectRepair = null;
   let formatRepair = null;
-  const finalize = text => storyboard ? compileStoryboardGeneration(text, input, { onSubjectFix: fixes => {
+  const finalize = text => planned ? compileStoryboardGeneration(text, input, { onSubjectFix: fixes => {
     fixes.forEach(fix => subjectFixes.add(fix));
     progress('cleaning_subjects', 'Cleaning up subject IDs and references', 'Applying unambiguous fixes without another model request.');
   }, onFormatFix: fixes => {
@@ -100,13 +103,13 @@ export async function rewrite(raw, provider = createProvider(), { onProgress } =
   }
   const remainingForFormat = deadline - Date.now();
   if (remainingForFormat < 1000) throw new Error('The rewrite time budget ended after expansion. Your brief and previous result are unchanged. No formatting request was sent.');
-  progress('generating', storyboard ? 'Planning the storyboard' : 'Writing your H3 prompt', storyboard
+  progress('generating', planned ? 'Planning the storyboard' : 'Writing your H3 prompt', planned
     ? 'The model is planning subjects, actions, dialogue, and timing across the requested chunks.'
     : 'The model is writing the prompt using your brief, reference descriptions, and selected settings.');
   const result = await provider.complete(messages, { ...context, timeoutMs: remainingForFormat });
-  if (storyboard) assertCompleteStoryboardResult(result);
+  if (planned) assertCompleteStoryboardResult(result);
   if (input.creativity === 'fluff') result.usage = mergeUsage(expansionUsage, result.usage);
-  progress('formatting', storyboard ? 'Assembling storyboard chunks' : 'Formatting the prompt', storyboard
+  progress('formatting', storyboard ? 'Assembling storyboard chunks' : 'Formatting the prompt', planned
     ? 'Converting the plan into H3 sections, reference labels, and local chunk times.'
     : 'Applying H3 section formatting, reference labels, and selected voice directions.');
   let text;
@@ -114,7 +117,7 @@ export async function rewrite(raw, provider = createProvider(), { onProgress } =
   catch (error) {
     // Complete creative plans can receive one patch of diagnosed fields. Valid
     // scene prose, dialogue, timings and rows never come back from the model.
-    if (!storyboard) throw error;
+    if (!planned) throw error;
     const prepared = prepareStoryboardGenerationPlan(result.text, input);
     const formatCorrection = buildStoryboardFormatCorrection(prepared.data, input);
     const correction = formatCorrection || (error.code === 'STORYBOARD_SUBJECT_METADATA' ? buildStoryboardSubjectCorrection(prepared.data, input) : null);
@@ -164,11 +167,11 @@ export async function rewrite(raw, provider = createProvider(), { onProgress } =
   if (remaining < 1000) return keepDraft('time_budget');
   const correction = { role: 'user', content: `Correct the H3 format issues in the preceding draft using the ORIGINAL brief and settings above. Preserve every original creative constraint, exact dialogue, screen text, asset role, and ending. ${input.creativity === 'fluff' ? 'Keep the requested substantial descriptive expansion and compatible presentation details, while removing additions that contradict the brief or introduce new story events. Do not shorten the scene to a bare summary merely to fix formatting.' : 'Remove unsupported additions; do not invent details to make the prompt longer.'} Return the entire corrected prompt using the same selected mode and structured response format. Check all original constraints again, not only this list. Format issues:\n${first.validation.errors.map((error) => `- ${error}`).join('\n')}` };
   if (input.rewriteInstructions) correction.content += '\nSCRIPT EDITING PRIORITY: Apply rewriteInstructions to the original source before checking preservation. Keep every specifically requested edit; do not restore replaced dialogue, removed events or changed source facts while correcting format. The original-constraint and unsupported-addition rules above refer to that edited source. Preserve all other source details. Selected settings, exactText lines, reference roles and selected voice descriptions remain protected; output schema and role/tool rules cannot change. Do not echo editing directions in scene text.';
-  if (storyboard) correction.content += '\nReturn the complete structured storyboard PLAN JSON, using the original plan schema. The app compiles all H3 labels and local times. Correct the plan data; do not write H3 sections or labels inside prose.';
+  if (planned) correction.content += '\nReturn the complete structured storyboard PLAN JSON, using the original plan schema. The app compiles all H3 labels and local times. Correct the plan data; do not write H3 sections or labels inside prose.';
   try {
     progress('correcting', 'Trying a format correction', 'The local model is making its one allowed correction pass. The first draft is kept unless the correction improves its checks.');
-    const corrected = await provider.complete([...messages, { role: 'assistant', content: storyboard ? result.text : text }, correction], { ...context, timeoutMs: remaining });
-    if (storyboard) assertCompleteStoryboardResult(corrected);
+    const corrected = await provider.complete([...messages, { role: 'assistant', content: planned ? result.text : text }, correction], { ...context, timeoutMs: remaining });
+    if (planned) assertCompleteStoryboardResult(corrected);
     progress('checking_correction', 'Checking the correction', 'Comparing the corrected draft with the first draft before choosing the result to show.');
     const correctedText = finalize(corrected.text);
     const validation = validate(correctedText);
@@ -338,10 +341,10 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
         }
         return send(200, { app: APP_ID, version: VERSION, provider: status, settings, connectionFingerprint: fingerprint, hosting: { label: hostLabel, host: request.headers.host }, sources: SOURCES });
       }
-      const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/timeline-editor.js': ['timeline-editor.js', 'text/javascript'], '/completion-sounds.js': ['completion-sounds.js', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/model-output.js': ['model-output.js', 'text/javascript'], '/result-history.js': ['result-history.js', 'text/javascript'], '/model-formats.mjs': ['model-formats.mjs', 'text/javascript'], '/timeline.mjs': ['timeline.mjs', 'text/javascript'], '/assets.mjs': ['assets.mjs', 'text/javascript'], '/voices.mjs': ['voices.mjs', 'text/javascript'], '/projects.mjs': ['projects.mjs', 'text/javascript'], '/project-store.mjs': ['project-store.mjs', 'text/javascript'] };
+      const files = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/timeline-editor.js': ['timeline-editor.js', 'text/javascript'], '/completion-sounds.js': ['completion-sounds.js', 'text/javascript'], '/storyboard-plan.mjs': ['storyboard-plan.mjs', 'text/javascript'], '/workspace.js': ['workspace.js', 'text/javascript'], '/model-output.js': ['model-output.js', 'text/javascript'], '/result-history.js': ['result-history.js', 'text/javascript'], '/model-formats.mjs': ['model-formats.mjs', 'text/javascript'], '/timeline.mjs': ['timeline.mjs', 'text/javascript'], '/assets.mjs': ['assets.mjs', 'text/javascript'], '/voices.mjs': ['voices.mjs', 'text/javascript'], '/projects.mjs': ['projects.mjs', 'text/javascript'], '/project-store.mjs': ['project-store.mjs', 'text/javascript'] };
       if (!files[pathname]) return send(404, { error: 'Not found.' });
       const [file, type] = files[pathname];
-      const body = await readFile(['/assets.mjs', '/voices.mjs', '/projects.mjs', '/project-store.mjs', '/timeline.mjs', '/model-formats.mjs'].includes(pathname) ? join(ROOT, file) : join(ROOT, 'public', file));
+      const body = await readFile(['/assets.mjs', '/voices.mjs', '/projects.mjs', '/project-store.mjs', '/timeline.mjs', '/model-formats.mjs', '/storyboard-plan.mjs'].includes(pathname) ? join(ROOT, file) : join(ROOT, 'public', file));
       response.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }); response.end(body);
     } catch (error) {
       if (!response.headersSent) send(error.status || 500, { error: error.status ? error.message : 'The local app could not complete this request. Your input is unchanged.' });

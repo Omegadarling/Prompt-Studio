@@ -1,4 +1,4 @@
-import { storyboardPlan } from './storyboard.mjs';
+import { jobPlan } from './storyboard-plan.mjs';
 import { maskQuotedTiming } from './prompting.mjs';
 import { assertStoryboardPlanSourceTiming } from './storyboard-source-timing.mjs';
 import { buildStoryboardSubjectCorrection } from './storyboard-subject-correction.mjs';
@@ -38,7 +38,7 @@ export function buildStoryboardFormatCorrection(data, input) {
     || !validText(data.shared_continuity, { allowEmpty: true })
     || !list(data.subjects, 32, 1) || !list(data.chunks, 8, 1) || !list(data.events, 256) || !list(data.cuts, 64)) return null;
   let timing;
-  try { timing = storyboardPlan(input.storyboard); } catch { return null; }
+  try { timing = jobPlan(input); } catch { return null; }
   if (data.chunks.length !== timing.chunkCount) return null;
   const original = structuredClone(data), prepared = structuredClone(data), sites = [];
   const add = (group, index, field, description, { nested = false, max = 10000, values } = {}) => {
@@ -119,6 +119,7 @@ export function buildStoryboardFormatCorrection(data, input) {
     originalBrief: input.originalBrief || input.prompt, rewriteInstructions: input.rewriteInstructions || '',
     referenceNotes: input.referenceNotes || '', exactText: input.exactText || '', audio: input.audio, music: input.music,
     characterVoices: input.characterVoices || [], storyboardPlan: timing, originalPlan: original,
+    ...(input.frames ? { frames: input.frames } : {}),
     requestedFields: sites.map(({ path, description }) => ({ path, description })),
     ...(subjectContext ? { subjectContext } : {}),
   };

@@ -1,6 +1,8 @@
-import { normalizeJob, storyboardPlan, STORYBOARD_FIELDS } from './storyboard.mjs';
+import { normalizeJob, jobPlan, STORYBOARD_FIELDS } from './storyboard.mjs';
+import { framesApart } from './storyboard-plan.mjs';
+import { FRAME_CUT, fitPlanToFrames, framePlanRules, placeFrame, defineFrame, keepFrame } from './storyboard-frames.mjs';
 import { rewriteInstructionRules, maskQuotedTiming } from './prompting.mjs';
-import { assertStoryboardPlanSourceTiming } from './storyboard-source-timing.mjs';
+import { assertStoryboardPlanSourceTiming, assertStoryboardSourceTiming } from './storyboard-source-timing.mjs';
 import { normalizeStoryboardPlanSubjects, storyboardPictureSlots } from './storyboard-plan-repair.mjs';
 import { parseStoryboardPlanResponse, normalizeStoryboardPlanFormat } from './storyboard-format-repair.mjs';
 
@@ -8,13 +10,14 @@ const MAX_OUTPUT = 80000;
 const RETENTION = ['fully_preserved', 'partially_preserved', 'attribute_transfer', 'weak_reference'];
 const subjectKeys = { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, uniqueItems: true, maxItems: 32 };
 const prose = (description, minLength = 1) => ({ type: 'string', minLength, maxLength: 10000, description });
+const mostPictures = input => input.outputFormat === 'storyboard' ? 9 : 24;
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const array = (items, maxItems, minItems = 0) => ({ type: 'array', items, minItems, maxItems });
 
 /** A creative plan, rather than six strings containing model-authored H3 syntax. */
 export function storyboardGenerationTransport(raw) {
-  const input = normalizeJob(raw), plan = storyboardPlan(input.storyboard);
-  const pictureSlots = [...storyboardPictureSlots(input)].filter(slot => slot <= 9);
+  const input = normalizeJob(raw), plan = jobPlan(input);
+  const pictureSlots = [...storyboardPictureSlots(input)].filter(slot => slot <= mostPictures(input));
   const schema = object({
     shared_continuity: prose('Persistent identity, setting and style only; no timeline or dialogue.', 0),
     subjects: array(object({
@@ -59,7 +62,7 @@ Events use GLOBAL finished-video seconds, never local chunk seconds. The app dis
 Use one stable subject key for the same tracked identity across moments, including multiple pictures of that identity. Define each key once in subjects; every chunk, event, cut and dialogue speaker must use an exact defined key. Do not repeat a key in a subjects list. Use short IDs such as robot_1, never URLs or multiline labels. Registry order stays stable. Picture numbers retain their supplied slots; pictures are identity/appearance references, not boundary frames. The only available Picture slots are ${pictureSlots.join(', ') || 'none (use pictures: [])'}. Do not invent assets or introduce Audio/Video sources. Reference role exclusions and ownership remain binding. Include only subjects actually present in each opening or action; a referenced environment/style may itself be a subject. Each chunk needs at least one genuinely applicable reference. Shared continuity contains persistent facts only.
 Preserve all supplied facts, subject counts, reference traits, exact words, visible text, action order, timing, camera restrictions and ending except specifically authorized editorial changes. ${input.creativity === 'faithful' ? 'Faithful: use only supplied facts and minimal connective motion or ordinary sounds. Do not invent plot, people, props, cuts, dialogue or music.' : input.creativity === 'fluff' ? 'Fluff up: expand each chunk with concrete composition, lighting, texture, atmosphere and mechanics of existing actions; roughly 100–180 narrative words per chunk when useful. Preserve fixed facts and events; do not add plot, dialogue, cuts or music to reach a length.' : 'Enrich: add compatible presentation detail without changing fixed facts, adding plot outcomes or inventing dialogue.'}
 Keep exactText verbatim even when editorial instructions request changes. Preserve dialogue once in the appropriate event. Put delivery outside words. Ordinary speech is on-screen; voiceover is allowed only if requested. Match each selected character voice name exactly in the subject registry; the app inserts its exact saved description for that speaker. Never make a silent character speak to use a voice preset.
-Audio silent means complete silence and both sound fields N/A; retain any conflicting required dialogue so the app can report the conflict. Music none means N/A. Otherwise follow explicit sound/score constraints and do not invent an unsolicited score. Do not hide action, timing, dialogue or voice descriptions in sound fields, summaries or shared continuity.${rewriteInstructionRules(input)}`;
+Audio silent means complete silence and both sound fields N/A; retain any conflicting required dialogue so the app can report the conflict. Music none means N/A. Otherwise follow explicit sound/score constraints and do not invent an unsolicited score. Do not hide action, timing, dialogue or voice descriptions in sound fields, summaries or shared continuity.${framePlanRules(input)}${rewriteInstructionRules(input)}`;
   return { schema, instructions };
 }
 
@@ -67,7 +70,7 @@ export function buildStoryboardGenerationMessages(raw) {
   const input = normalizeJob(raw), { schema, instructions } = storyboardGenerationTransport(input);
   return [
     { role: 'system', content: `${instructions}\n\nResponse schema:\n${JSON.stringify(schema)}` },
-    { role: 'user', content: JSON.stringify({ ...input, duration: storyboardPlan(input.storyboard).duration, storyboardPlan: storyboardPlan(input.storyboard) }) },
+    { role: 'user', content: JSON.stringify({ ...input, ...(input.frames ? { assets: undefined, frameAssets: undefined } : {}), duration: jobPlan(input).duration, storyboardPlan: jobPlan(input) }) },
   ];
 }
 
@@ -110,12 +113,15 @@ export function prepareStoryboardGenerationPlan(source, raw) {
   const data = formatted.plan;
   record(data, ['shared_continuity', 'subjects', 'chunks', 'events', 'cuts'], 'response');
   const normalized = normalizeStoryboardPlanSubjects(data, storyboardPictureSlots(input));
+  if (input.frames) normalized.plan = fitPlanToFrames(normalized.plan, input, assertStoryboardSourceTiming(input).flatMap(cue => [cue.start, cue.end]));
   return { input, data: normalized.plan, fixes: normalized.fixes, formatFixes: [...parsed.fixes, ...formatted.fixes] };
 }
 
 export function compileStoryboardGeneration(source, raw, { onSubjectFix, onFormatFix } = {}) {
   const { input, data, fixes, formatFixes } = prepareStoryboardGenerationPlan(source, raw);
-  const plan = storyboardPlan(input.storyboard);
+  const plan = jobPlan(input), single = input.outputFormat !== 'storyboard';
+  // Frames the script names as pictures. In ComfyUI exact frames are wired up separately.
+  const pictured = input.frames && !framesApart(input) ? input.frames : [], use = input.frameUse;
   const shared = text(data.shared_continuity, 'shared_continuity', { empty: true });
   const availablePictures = storyboardPictureSlots(input);
   const subjects = new Map(), names = new Set();
@@ -131,7 +137,7 @@ export function compileStoryboardGeneration(source, raw, { onSubjectFix, onForma
     let pictures;
     try { pictures = list(subject.pictures, `${key}.pictures`, 9); }
     catch (error) { error.code = 'STORYBOARD_SUBJECT_METADATA'; throw error; }
-    if (pictures.some(slot => !Number.isInteger(slot) || slot < 1 || slot > 9 || !availablePictures.has(slot)) || new Set(pictures).size !== pictures.length) subjectFailure(`${key} refers to a missing, duplicate or invalid Picture slot.`);
+    if (pictures.some(slot => !Number.isInteger(slot) || slot < 1 || slot > mostPictures(input) || !availablePictures.has(slot)) || new Set(pictures).size !== pictures.length) subjectFailure(`${key} refers to a missing, duplicate or invalid Picture slot.`);
     if (!RETENTION.includes(subject.retention)) fail(`${key} has an invalid retention marker.`);
     const voice = input.characterVoices.find(voice => identity(voice.name) === identity(name));
     subjects.set(key, { key, name, label: `<Subject ${i + 1}>`, description: text(subject.description, `${key}.description`), pictures, retention: subject.retention, reason: text(subject.reason, `${key}.reason`), voice });
@@ -206,22 +212,29 @@ export function compileStoryboardGeneration(source, raw, { onSubjectFix, onForma
     const windows = [chunk.globalStart, ...innerCuts.map(cut => cut.time), chunk.globalEnd];
     const appearances = new Map(), voiced = new Set();
     const mark = (keys, shot) => { for (const key of keys) { if (!appearances.has(key)) appearances.set(key, new Set()); appearances.get(key).add(shot); } };
-    const narrative = [sentence(presentation.style)];
+    const narrative = [[presentation.style, ...(single && shared ? [shared] : [])].map(sentence).join(' ')], framed = [];
+    const frameAt = (frame, where, shot) => { framed.push({ frame, where, shot, time: seconds(frame.start - offset) }); return placeFrame(frame, use, where); };
     for (let shot = 1; shot < windows.length; shot++) {
-      const from = windows[shot - 1], to = windows[shot];
+      const from = windows[shot - 1], to = windows[shot], shown = pictured.filter(frame => frame.start >= from && (frame.start < to || to === plan.duration && frame.start === to));
+      const opens = shown.find(frame => frame.start === from);
       if (shot === 1) {
         mark(presentation.subjects, shot);
-        narrative.push(`[Shot 1] ${tags(presentation.subjects)}: ${sentence(presentation.opening)}`);
-        if (joinCut) { mark(joinCut.subjects, shot); narrative.push(`${tags(joinCut.subjects)}${joinCut.subjects.length ? ': ' : ''}${sentence(joinCut.description)}`); }
+        narrative.push(`[Shot 1] ${opens ? `${frameAt(opens, 'opens', shot)} ` : ''}${tags(presentation.subjects)}: ${sentence(presentation.opening)}`);
+        if (joinCut && joinCut.description !== FRAME_CUT) { mark(joinCut.subjects, shot); narrative.push(`${tags(joinCut.subjects)}${joinCut.subjects.length ? ': ' : ''}${sentence(joinCut.description)}`); }
       } else {
         const cut = innerCuts[shot - 2]; mark(cut.subjects, shot);
-        narrative.push(`[Shot ${shot}] At ${cutTime(from - offset)}, ${tags(cut.subjects)}${cut.subjects.length ? ': ' : ''}${sentence(cut.description)}`);
+        const described = opens && cut.description === FRAME_CUT ? '' : `${tags(cut.subjects)}${cut.subjects.length ? ': ' : ''}${sentence(cut.description)}`;
+        narrative.push(`[Shot ${shot}] At ${cutTime(from - offset)}, ${[opens ? frameAt(opens, 'cut', shot) : '', described].filter(Boolean).join(' ')}`);
       }
+      // A frame in the middle of a shot is a moment of its own, told before the action that starts with it.
+      const passing = shown.filter(frame => frame !== opens);
+      const passUntil = time => { while (passing.length && passing[0].start <= time) { const frame = passing.shift(); narrative.push(`At ${seconds(frame.start - offset)} seconds, ${frameAt(frame, frame.start === plan.duration ? 'ends' : 'passes', shot)}`); } };
       for (const event of events) {
         const isPoint = event.end === null;
         const atFinalEnd = to === plan.duration && event.start === to;
         if (isPoint ? event.start < from || event.start >= to && !atFinalEnd : event.end <= from || event.start >= to) continue;
         const start = Math.max(event.start, from), end = isPoint ? null : Math.min(event.end, to);
+        passUntil(start);
         if (end !== null && Number(seconds(end - offset)) <= Number(seconds(start - offset))) fail('An event segment is too short to express at nanosecond precision. Use a point event or separate its times.');
         const eventText = start > event.start ? event.continuation : event.action;
         mark(event.subjects, shot);
@@ -236,17 +249,20 @@ export function compileStoryboardGeneration(source, raw, { onSubjectFix, onForma
         }
         narrative.push(`${cue} ${rendered}`);
       }
+      passUntil(Infinity);
     }
     const used = [...subjects.values()].filter(subject => appearances.has(subject.key));
+    const tasks = [...(framed.length && use === 'exact' ? ['keyframe completion'] : []), ...(!framed.length || use === 'layout' || used.some(subject => subject.pictures.length) ? ['reference generation'] : [])];
     const fields = {
-      subject_definitions: used.map(subject => `${subject.label} is ${sentence(subject.name)} ${sentence(subject.description)}${subject.pictures.length ? ` Reference sources: ${subject.pictures.map(slot => `<Picture ${slot}>`).join(', ')}.` : ''}${subject.voice && !silent ? ` Speaking voice: ${subject.voice.description}` : ''}`).join('\n'),
-      summary: `[reference generation] ${presentation.summary}`,
-      retention_analysis: used.map(subject => `${subject.label} (appears in ${[...appearances.get(subject.key)].map(shot => `[Shot ${shot}]`).join(', ')}): ${subject.retention} - ${subject.reason}`).join('\n'),
+      subject_definitions: [...used.map(subject => `${subject.label} is ${sentence(subject.name)} ${sentence(subject.description)}${subject.pictures.length ? ` Reference sources: ${subject.pictures.map(slot => `<Picture ${slot}>`).join(', ')}.` : ''}${subject.voice && !silent ? ` Speaking voice: ${subject.voice.description}` : ''}`), ...framed.map(item => defineFrame(item.frame, use, item.where, item.shot, item.time))].join('\n'),
+      summary: `[${tasks.join(' + ')}] ${presentation.summary}`,
+      retention_analysis: [...used.map(subject => `${subject.label} (appears in ${[...appearances.get(subject.key)].map(shot => `[Shot ${shot}]`).join(', ')}): ${subject.retention} - ${subject.reason}`), ...framed.map(item => keepFrame(item.frame, use, item.shot))].join('\n'),
       detailed_description: narrative.join('\n'),
       overall_soundscape: silent ? 'N/A' : presentation.soundscape,
       non_diegetic_music: noMusic ? 'N/A' : presentation.music,
     };
-    output.push(`[chunk ${chunk.index}]\n${STORYBOARD_FIELDS.map(field => `${field}:\n${fields[field]}`).join('\n\n')}`);
+    const sections = STORYBOARD_FIELDS.map(field => `${field}:\n${fields[field]}`).join('\n\n');
+    if (single) output.splice(0, 1, sections); else output.push(`[chunk ${chunk.index}]\n${sections}`);
   }
   const result = output.join('\n\n');
   if (result.length > MAX_OUTPUT) fail('The compiled storyboard is too long; use fewer chunks or a shorter brief.');

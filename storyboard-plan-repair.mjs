@@ -8,7 +8,8 @@ const simpleKey = value => /^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(value);
 
 /** Structured cards own their slot numbers; prose mentioning another slot does not create it. */
 export function storyboardPictureSlots(input) {
-  if (input.assets !== undefined) return new Set(numberAssets(input.assets).filter(asset => asset.type === 'picture').map(asset => asset.number));
+  // Storyboard frames come first and are placed by the application, so they are not sources for a subject.
+  if (input.assets !== undefined) return new Set(numberAssets(input.assets).slice(input.frameAssets ?? 0).filter(asset => asset.type === 'picture').map(asset => asset.number));
   return new Set([...(input.referenceNotes || '').matchAll(/\b(?:Picture|Image)\s*([1-9]\d*)\b/gi)].map(match => Number(match[1])));
 }
 

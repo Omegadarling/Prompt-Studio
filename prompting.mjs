@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { normalizeAssets, numberAssets, serializeAssets } from './assets.mjs';
+import { normalizeAssets, numberAssets, serializeAssets, MAX_ASSETS, MAX_REFERENCE_NOTES_LENGTH } from './assets.mjs';
+import { normalizeFrames, framesApart } from './storyboard-plan.mjs';
+import { frameAsset, frameEditRules, frameWarnings } from './storyboard-frames.mjs';
 import { normalizeCharacterVoices, checkCharacterVoices } from './voices.mjs';
 
 function optionalGuide(path, title) {
@@ -44,6 +46,9 @@ export function normalizeInput(raw) {
     rewriteInstructions: stringField(raw, 'rewriteInstructions', 6000),
     characterVoices: normalizeCharacterVoices(raw.characterVoices),
   };
+  // A storyboard job has already timed its frames over all of its chunks.
+  const frames = raw.outputFormat === 'storyboard' ? raw.frames ?? [] : normalizeFrames(raw.frames, input.duration);
+  if (!input.prompt && frames.some(frame => frame.description)) input.prompt = 'Tell the story of the storyboard frames, in their order.';
   if (!input.prompt) throw new Error('Paste a video idea before formatting it.');
   if (input.creativity === 'literal') {
     // The literal compiler copies source slices; preserve whitespace between
@@ -55,10 +60,23 @@ export function normalizeInput(raw) {
   if (typeof input.duration !== 'number' || !Number.isFinite(input.duration) || input.duration <= 0 || input.duration > 600) {
     throw new Error('Duration must be a number greater than 0 and no more than 600 seconds.');
   }
-  if (raw.assets !== undefined) {
+  if (frames.length) {
+    if (input.mode !== 'reference') throw new Error('Storyboard frames need full-reference mode.');
+    if (input.creativity === 'literal') throw new Error('Verbatim cannot be combined with storyboard pictures. Choose another writing style.');
+    if (raw.assets === undefined && input.referenceNotes) throw new Error('Send your other references as a list of assets when you use storyboard frames.');
+    Object.assign(input, { frames, frameUse: choiceField(raw, 'frameUse', ['exact', 'layout'], 'exact'), timing: 'cued' });
+  }
+  if (raw.assets !== undefined || frames.length) {
+    // Frames that the script names are its first pictures. An input that is checked again already has them.
+    const named = frames.length && !framesApart({ ...raw, frameUse: input.frameUse }) ? frames.map(frame => frameAsset(frame, input.frameUse)) : [];
     // The browser retains asset drafts when switching to T2V; they are inactive.
-    input.assets = input.mode === 't2v' ? [] : normalizeAssets(raw.assets);
+    const references = input.mode === 't2v' ? [] : normalizeAssets((raw.assets ?? []).slice(raw.frameAssets ?? 0));
+    if (frames.length && references.some(asset => asset.type !== 'picture')) throw new Error('A storyboard takes pictures as references. Remove the audio or video reference.');
+    input.assets = [...named, ...references];
+    if (named.length) input.frameAssets = named.length;
+    if (input.assets.length > MAX_ASSETS) throw new Error(`Use no more than ${MAX_ASSETS} storyboard frames and references together.`);
     input.referenceNotes = serializeAssets(input.assets);
+    if (named.length && input.referenceNotes.length > MAX_REFERENCE_NOTES_LENGTH) throw new Error(`Keep all frame and reference descriptions together under ${MAX_REFERENCE_NOTES_LENGTH.toLocaleString('en-US')} characters.`);
     if (['i2v', 'fl2v', 'l2v'].includes(input.mode) && input.assets.length) {
       const expected = input.mode === 'fl2v' ? 2 : 1;
       if (input.assets.length !== expected || input.assets.some(({ type }) => type !== 'picture')) {
@@ -66,7 +84,7 @@ export function normalizeInput(raw) {
       }
     }
   }
-  if (input.mode === 'reference' && !input.referenceNotes) {
+  if (input.mode === 'reference' && !input.referenceNotes && !frames.length) {
     throw new Error('Describe the reference assets and what each one should control before using full-reference mode.');
   }
   return input;
@@ -171,7 +189,7 @@ ${modeRules}
 
 FINAL CHECK
 Check every brief constraint and exact line against the output. Verify ${input.mode === 'reference' ? 'detailed_description contains [Shot 1] and every active Subject tag' : 'integrated_multimodal_description begins with [Shot 1]'}. Every spoken line needs its speaker ID and square-bracketed language tag. Ensure the ending/reference roles are unchanged, each explicit visual negative appears IN the narrative, no unsupported object or sound was added, and fields occur once without nested headers. Output only the selected mode's fields (and its external alignment sentence when applicable).`;
-  return [{ role: 'system', content: system + rewriteInstructionRules(input) }, { role: 'user', content: JSON.stringify({ ...input, assets: undefined }, null, 2) }];
+  return [{ role: 'system', content: system + (raw.outputFormat === 'storyboard' ? '' : frameEditRules(input)) + rewriteInstructionRules(input) }, { role: 'user', content: JSON.stringify({ ...input, assets: undefined, frameAssets: undefined }, null, 2) }];
 }
 
 function parseFields(text) {
@@ -455,6 +473,7 @@ export function validateOutput(text, raw) {
     if (input.mode !== 't2v' && !input.referenceNotes) warnings.push('No keyframe description was supplied. Check the result against your actual frame(s); their contents were not inspected.');
     if (input.mode === 'fl2v' && shots.length > 1) warnings.push('First-and-last-frame guidance favors a single continuous shot. Confirm that these cuts were explicitly requested.');
   }
+  if (raw.outputFormat !== 'storyboard') warnings.push(...frameWarnings(value, input));
   reviewNotes.push(hasEdits ? 'Review the requested script edits and preservation of all other source details; structural validation cannot prove that editing instructions were followed or predict the generated video.' : 'Review preservation of the original idea, exact dialogue, and visible text; structural validation cannot prove semantic fidelity or predict the generated video.');
   return { errors: [...new Set(errors)], warnings: [...new Set(warnings)], reviewNotes: [...new Set(reviewNotes)], wordCount, charCount };
 }
