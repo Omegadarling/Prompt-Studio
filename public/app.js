@@ -69,35 +69,27 @@ const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 
 const modes = {
   t2v: {
-    help: 'Start with words. H3’s base format structures your visuals, action, and sound.',
+    help: 'Say what should stay out as well, such as “no music” or “no subtitles”.',
     example: 'A handmade clay robot sits on a workbench beside a tiny potted fern. It gently waters the plant with a miniature watering can, then tilts its head to admire a new leaf. Warm afternoon window light, tactile stop-motion look. One continuous shot with a very slow, small push in. Soft water drops and quiet room tone. No dialogue or music.',
     references: '',
   },
   i2v: {
-    help: 'Begin exactly at your first frame, then develop the action forward.',
-    label: 'Describe your opening frame',
-    placeholder: 'Picture 1 — first frame: describe the subject, pose, composition, and lighting.',
+    help: 'The video starts exactly on your picture. Say what happens from there.',
     example: 'Continue from the opening frame. The paper boat drifts slowly from left to right as raindrops create small ripples. The camera tracks sideways just enough to keep the boat near the center. Preserve the paper texture and soft gray morning light. Gentle rain and water sounds; no music.',
     references: 'Picture 1 — first frame: a small yellow paper boat floats left of center in a shallow puddle. Low water-level viewpoint, soft gray morning light, wet pavement in the background. No people or writing.',
   },
   fl2v: {
-    help: 'Connect two frames with a continuous visual path. Picture 1 opens; Picture 2 ends.',
-    label: 'Describe your first and last frames',
-    placeholder: 'Picture 1 — first frame: …\nPicture 2 — last frame: …',
+    help: 'The video starts on the first picture and ends on the second. Say how it gets there.',
     example: 'A single continuous shot connects the two frames. The mechanical flower unfolds its brass petals one at a time, revealing a warm light in its center. Keep the camera locked and the tabletop, background, and lighting consistent. Quiet, delicate mechanical clicks. No dialogue or music.',
     references: 'Picture 1 — first frame: a closed brass mechanical flower stands in a small black base on a walnut table. Medium close-up, centered, warm side lighting, dark neutral background.\nPicture 2 — last frame: the same flower is fully open, its brass petals spread evenly around a softly glowing amber center. Same composition, camera, table, and lighting.',
   },
   l2v: {
-    help: 'Build a plausible opening, then arrive at your reference as the final frame.',
-    label: 'Describe your final frame',
-    placeholder: 'Picture 1 — last frame: describe the exact ending pose and composition.',
+    help: 'The video ends exactly on your picture. Say what leads up to it.',
     example: 'A ceramic fox takes two small steps onto the mossy stone, then settles into the seated pose shown in the ending frame. One continuous shot. The camera makes a slow, slight push in to reach the reference composition. Overcast forest light, subtle leaf rustle, no dialogue or music.',
     references: 'Picture 1 — last frame: a small orange glazed ceramic fox sits centered on a mossy stone, looking toward the right. Its tail wraps around its front paws. Close-up with a soft green forest background and diffuse overcast light.',
   },
   reference: {
-    help: 'Track the subjects, settings, motion, or audio you want to carry across from references.',
-    label: 'Describe each asset and what H3 should use from it',
-    placeholder: 'Picture 1 — character appearance: …\nPicture 2 — environment: …\nVideo 1 — camera movement only: …\nAudio 1 — voice only: …',
+    help: 'Say which reference plays which part, such as “the robot from Picture 1”.',
     example: 'Place the courier character from Picture 1 in the station environment from Picture 2. The courier walks toward the platform edge, pauses, and looks up at the glowing departure board. Keep the character design and station architecture faithful to the references. One medium-wide shot with a slow lateral tracking move. Quiet ventilation and footsteps. No dialogue, added text, or music.',
     references: 'Picture 1 — character identity: a compact stylized courier robot with a cream ceramic shell, two round blue eyes, a red canvas shoulder bag, and short articulated legs. Preserve these features.\nPicture 2 — environment: a spacious Art Deco railway platform with pale green tiled walls, brass arches, a glowing departure board with abstract unlettered bars, and warm overhead lamps. Use this architecture and lighting.',
   },
@@ -998,7 +990,7 @@ function updateMode() {
   els['reference-field'].hidden = !needsReference;
   els['reference-notes'].required = false;
   els['reference-label'].textContent = 'References';
-  els['mode-help'].textContent = isStoryboard() && !isFrames() ? 'Storyboard Director works from reference pictures, the same ones in every chunk.' : mode.help;
+  els['mode-help'].textContent = isStoryboard() && !isFrames() ? `${mode.help} Every chunk gets the same pictures.` : mode.help;
   els['reference-help'].textContent = isFrames() ? 'Optional. Pictures that show a character, place or style to keep the same in every frame.' : 'Say what each file shows and what to take from it. Their order here is the order to upload them in.';
   updateTarget();
   renderAssets();
@@ -1186,16 +1178,16 @@ function syncAssetNotes() {
 }
 
 function assetModeMessage() {
-  if (els.mode.value === 'i2v') return 'Use exactly one Picture: the opening frame. For audio or video references, choose Full reference.';
-  if (els.mode.value === 'l2v') return 'Use exactly one Picture: the final frame. For audio or video references, choose Full reference.';
-  if (els.mode.value === 'fl2v') return 'Use exactly two Pictures: Picture 1 opens, Picture 2 ends. Their order determines the frame roles. Choose Full reference to include audio or video.';
+  if (els.mode.value === 'i2v') return 'Add one picture: the first frame. To use more, or audio and video, start from References.';
+  if (els.mode.value === 'l2v') return 'Add one picture: the last frame. To use more, or audio and video, start from References.';
+  if (els.mode.value === 'fl2v') return 'Add two pictures: the first one opens the video, the second one ends it. To use more, start from References or a storyboard.';
   return '';
 }
 
 function assetRole(asset) {
   if (isFrames() && asset.type !== 'picture') return 'A storyboard takes pictures only';
   if (serverMode() === 'reference') return 'Describe its role below';
-  if (asset.type !== 'picture') return 'Requires Full reference mode';
+  if (asset.type !== 'picture') return 'Only used when you start from References';
   if (els.mode.value === 'i2v' && asset.number === 1) return 'Opening frame';
   if (els.mode.value === 'l2v' && asset.number === 1) return 'Final frame';
   if (els.mode.value === 'fl2v' && asset.number <= 2) return asset.number === 1 ? 'Opening frame' : 'Final frame';
@@ -1215,7 +1207,7 @@ function assetProblems() {
   } else if (!assets.length) problems.push('Add at least one reference asset and describe what H3 should use from it.');
   if (serverMode() !== 'reference') {
     const count = els.mode.value === 'fl2v' ? 2 : 1;
-    if (assets.length !== count || assets.some((asset) => asset.type !== 'picture')) problems.push(`This mode needs exactly ${count === 1 ? 'one Picture' : 'two Pictures'}. Use Full reference for mixed asset types.`);
+    if (assets.length !== count || assets.some((asset) => asset.type !== 'picture')) problems.push(`This mode needs exactly ${count === 1 ? 'one Picture' : 'two Pictures'}. Start from References to use more, or audio and video.`);
   }
   if (references.some((asset) => !asset.description.trim())) problems.push(isFrames() ? 'Describe every reference, or remove it.' : 'Describe every asset before formatting.');
   if (serializeAssets(framesAreApart() ? references : inOrder(assets)).length > MAX_REFERENCE_NOTES_LENGTH) problems.push(`Shorten your asset descriptions to a combined total of ${MAX_REFERENCE_NOTES_LENGTH.toLocaleString()} characters.`);
