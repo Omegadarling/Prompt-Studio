@@ -16,6 +16,7 @@ const ACTIONS = [
   { title: 'Write it for HappyWan', words: 'format model alibaba wan', press: 'format-happywan' },
   { title: 'Write it for PixVerse V7', words: 'format model', press: 'format-pixverse' },
   { title: 'Write it for Seedance 2.5', words: 'format model bytedance', press: 'format-seedance' },
+  { title: 'Write it for Magi-2', words: 'format model sand ai magi2', press: 'format-magi' },
   { title: 'Undo the last change to the result', words: 'back revert', press: 'result-undo' },
   { title: 'Redo', words: 'forward', press: 'result-redo' },
   { title: 'See earlier versions of the result', words: 'history compare previous', press: 'result-versions-button' },

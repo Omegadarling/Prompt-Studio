@@ -1,6 +1,6 @@
-# Prompt Studio — 2.0.1
+# Prompt Studio — 2.1.0
 
-Prompt Studio turns a video idea into a prompt that follows the video model maker's own guide. It writes for **MiniMax H3**, for **ComfyUI's H3 Storyboard Director**, and shows the same script in the layouts of **HappyWan**, **PixVerse V7** and **Seedance 2.5**. It writes and checks prompts. It does not generate video or run ComfyUI.
+Prompt Studio turns a video idea into a prompt that follows the video model maker's own guide. It writes for **MiniMax H3**, for **ComfyUI's H3 Storyboard Director**, and shows the same script in the layouts of **HappyWan**, **PixVerse V7**, **Seedance 2.5** and **Magi-2**. It writes and checks prompts. It does not generate video or run ComfyUI.
 
 ## The window
 
@@ -56,13 +56,14 @@ Already have pictures under References? **Use the pictures as a storyboard** mov
 
 ## Write it for another video model
 
-Pick **HappyWan**, **PixVerse V7** or **Seedance 2.5** above the result. The app rewrites the layout of your script by that maker's guide: shot and time notation, reference tags such as `@Image1`, how speech and sound are marked, and what to leave out. The actions and every spoken word stay yours, and no AI request is made.
+Pick **HappyWan**, **PixVerse V7**, **Seedance 2.5** or **Magi-2** above the result. The app rewrites the layout of your script by that maker's guide: shot and time notation, reference tags such as `@Image1`, how speech and sound are marked, and what to leave out. The actions and every spoken word stay yours, and no AI request is made.
 
 | Model | Clip length | What the app takes care of |
 | --- | --- | --- |
 | HappyWan | 2–45 s | Overview, overall setup, then timed shots. Sounds in `{ }`, speech in quotes. |
 | PixVerse V7 | 3–60 s | Concept, references, subjects, timed beats, sound, then exclusions. |
 | Seedance 2.5 | 4–30 s | Who each image is, a short summary, whole-second beats, then what holds throughout. |
+| Magi-2 | 4–30 s | Plain prose with the shots and cut times first, timed beats, then one `Audio:` line. References as `Image 1`; exact first and last frames go in as frame images. |
 
 A longer video is split into clips at a cut or a pause, each with its own text to copy. Notes say which length to set and in which order to upload references. Warnings name limits the script goes over. The text follows your script until you edit it by hand. Then your version is kept, with **Follow the script again** to go back. Choosing the model under **Video model** before you generate opens its version straight away.
 
@@ -254,6 +255,7 @@ Open `http://promptstudio.local:17943`. This example does not create DNS records
 ## Official guides and provenance
 
 The layouts for the other models follow each maker's guide, read on 2026-12-16: [HappyWan](https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide), [PixVerse V7](https://pixverse.ai/en/blog/pixverse-v7-prompt-guide) and [Seedance 2.5](https://docs.byteplus.com/en/docs/modelark/seedance-2-5-prompt-guide).
+Sand AI has published no prompt guide for Magi-2, so its layout follows the [prompting guide of its hosted API](https://runware.ai/docs/models/sandai-magi-2/guides/prompting), read on 2026-12-17.
 
 The formatter is grounded in MiniMax's [base and keyframe prompt guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md) and [full-reference prompt guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md), retrieved **October 22, 2026**, at revision `42ed227ee7df40d41602854ae760620d6eb651fe`. [`guides/sources.json`](guides/sources.json) records pinned source URLs and SHA-256 hashes.
 

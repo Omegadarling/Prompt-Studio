@@ -7,6 +7,8 @@
 //   HappyWan      https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide
 //   Seedance 2.5  https://docs.byteplus.com/en/docs/modelark/seedance-2-5-prompt-guide
 //   PixVerse V7   https://pixverse.ai/en/blog/pixverse-v7-prompt-guide
+//   Magi-2        https://runware.ai/docs/models/sandai-magi-2/guides/prompting
+//                 (Sand AI has no prompt guide of its own; this is its hosted API's.)
 import { parseTimeline, spokenSeconds, splitSentences, holdsThroughout } from './timeline.mjs';
 
 export const VIDEO_MODELS = Object.freeze([
@@ -20,6 +22,9 @@ export const VIDEO_MODELS = Object.freeze([
   { id: 'seedance', name: 'Seedance 2.5', maker: 'ByteDance', min: 4, max: 30, step: 1, references: { picture: 30, video: 10, audio: 10 },
     rules: 'Who each image is, a short summary, whole-second beats, then what holds throughout. 4–30 seconds.',
     guide: 'https://docs.byteplus.com/en/docs/modelark/seedance-2-5-prompt-guide' },
+  { id: 'magi', name: 'Magi-2', maker: 'Sand AI', min: 4, max: 30, characters: 15000, step: 0.1, references: { picture: 10, video: 5, audio: 5 },
+    rules: 'Plain prose: the shots and cuts first, then timed beats and one Audio line. References as Image 1. 4–30 seconds.',
+    guide: 'https://runware.ai/docs/models/sandai-magi-2/guides/prompting' },
 ]);
 export const videoModel = id => VIDEO_MODELS.find(model => model.id === id);
 
@@ -162,7 +167,7 @@ function nameFrames(scene, frames) {
 
 // ---- Plain wording for a model ---------------------------------------------
 
-const tag = (id, reference) => { const [type, number] = reference.split(' '), word = type === 'Picture' ? 'Image' : type; return `@${id === 'pixverse' ? word.toLowerCase() : word}${number}`; };
+const tag = (id, reference) => { const [type, number] = reference.split(' '), word = type === 'Picture' ? 'Image' : type; return id === 'magi' ? `${word} ${number}` : `@${id === 'pixverse' ? word.toLowerCase() : word}${number}`; };
 
 // Names instead of <Subject N>, the model's own reference tags, no speaker IDs,
 // and speech written the way that model expects it.
@@ -175,7 +180,7 @@ function plainWriter(id, scene) {
     value = value.replace(/(^\s*|[.!?]\s+)((?:<Subject \d+>\s*(?:\(S\d+\)\s*)?(?:,\s*|and\s+)?)+):\s*((?:They|She|He|It)\b)?/g, (_, before, tags, pronoun) => before + (pronoun ? list(unique([...tags.matchAll(/<Subject (\d+)>/g)].map(match => name(match[1])))) : ''));
     value = value.replace(/\b(the|an?)\s+<Subject (\d+)>/gi, (whole, article, number) => /^(?:the|an?)\s/i.test(name(number)) ? `<Subject ${number}>` : whole);
     for (const [key, subject] of named) value = value.replace(new RegExp(`<${key}>(\\s*\\((?:S\\d+(?:,\\s*)?)+\\))?,?\\s+${escaped(subject.name)}(?![\\p{L}\\p{N}])`, 'gu'), (_, speaker) => subject.name + (speaker ?? ''));
-    value = value.replace(/<Subject (\d+)>/g, (_, number) => name(number)).replace(/<(Picture|Video|Audio) (\d+)>/g, (_, type, number) => tag(id, `${type} ${number}`));
+    value = value.replace(/<Subject (\d+)>/g, (_, number) => name(number)).replace(/<(Picture|Video|Audio) (\d+)>/g, (_, type, number) => scene.frameWords?.[`${type} ${number}`] ?? tag(id, `${type} ${number}`));
     if (voiced) value = value.replace(/\s*\(speaking voice:[^)]*\)/gi, '');
     value = value.replace(/([^.!?]*?)\s*<d>\s*(?:\[([^\]\n]{1,50})\])?\s*([\s\S]*?)\s*<\/d>/g, (_, lead, language, words) => speech(id, lead, language?.trim() ?? '', flat(words.replace(/<scenetrans>|<cutoff>/g, '')), scene.languages));
     value = flat(value.replace(/\s*\((?:S\d+(?:,\s*)?)+\)/g, '').replace(/<\/?d>|<scenetrans>|<cutoff>/g, '').replace(/\[Shot \d+\]\s*/g, '').replace(/\s+([,.;:!?])/g, '$1').replace(/([.!?…]["”’'])\s*\./g, '$1'));
@@ -199,7 +204,7 @@ function speech(id, lead, language, words, languages) {
   if (speaker && !SPEAKS.test(speaker[2])) said = `${speaker[1]} says${speaker[2] ? `, ${speaker[2]}` : ''}`;
   const tongue = !language || id === 'happywan' && languages.length < 2 ? '' : `in ${id === 'pixverse' ? 'natural ' : ''}${language}`;
   if (!said) return `${space}${tongue ? `Spoken ${tongue}: ` : ''}${quoted}`;
-  return `${space}${said}${tongue ? `${/,|\b(?:in|with)\b/.test(said.split(/\s+/).slice(-6).join(' ')) ? ',' : ''} ${tongue}` : ''}${id === 'pixverse' ? ':' : ','} ${quoted}`;
+  return `${space}${said}${tongue ? `${/,|\b(?:in|with)\b/.test(said.split(/\s+/).slice(-6).join(' ')) ? ',' : ''} ${tongue}` : ''}${id === 'pixverse' || id === 'magi' ? ':' : ','} ${quoted}`;
 }
 
 // "Mira, a small red robot" reads better than "Mira: A small red robot".
@@ -221,10 +226,13 @@ function useReference(id, subject) {
 
 const roundTo = (time, step) => Math.round(Math.round(time / step) * step * 1000) / 1000;
 const digits = time => String(Number(time.toFixed(1)));
+// "An 8-second video", "an 11-second video".
+const lengthOf = time => `${/^(?:8|11|18)(?:\.|$)|^8\d/.test(digits(time)) ? 'An' : 'A'} ${digits(time)}-second`;
 const clockText = time => { const tenths = Math.round(time * 10); return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2, '0')}${tenths % 10 ? `.${tenths % 10}` : ''}`; };
 const TIMES = {
   happywan: { range: (a, b) => `${digits(a)}–${digits(b)}s:`, inside: (a, b) => b > a ? `From ${digits(a)} to ${digits(b)}s,` : `At ${digits(a)}s,`, inline: (a, b) => b > a ? `from ${digits(a)} to ${digits(b)}s` : `at ${digits(a)}s` },
   pixverse: { range: (a, b) => `${digits(a)}–${digits(b)} s:`, inside: (a, b) => b > a ? `[${digits(a)}–${digits(b)}s]` : `[${digits(a)}s]`, inline: (a, b) => b > a ? `from ${digits(a)} to ${digits(b)} s` : `at ${digits(a)} s` },
+  magi: { range: (a, b) => `${digits(a)}–${digits(b)} s:`, inside: (a, b) => b > a ? `From ${digits(a)} to ${digits(b)} s,` : `At ${digits(a)} s,`, inline: (a, b) => b > a ? `from ${digits(a)} to ${digits(b)} s` : `at ${digits(a)} s` },
   seedance: { range: (a, b) => `${digits(a)}s-${digits(b)}s:`, inside: a => `At the ${digits(a)}-second mark,`, inline: (a, b) => b > a ? `from ${digits(a)} to ${digits(b)} seconds` : `at the ${digits(a)}-second mark` },
 };
 
@@ -306,7 +314,7 @@ function writeClip(id, scene, window) {
 
   const chunkEnd = item => scene.starts[item.chunk + 1] ?? scene.duration, covered = item => scene.summaries.length < 2 || chunkEnd(item) > window.start + 0.5 && (scene.starts[item.chunk] ?? 0) < window.end - 0.5;
   const summary = unique(scene.summaries.filter(covered).map(item => sentence(plain(item.text)))).join(' '), style = splitSentences(plain(scene.style)).map(sentence).join(' ');
-  const overview = `A ${digits(seconds)}-second video${many ? ` in ${shots.length} connected shots` : scene.storyboard ? '' : ' in one continuous shot'}.`, carried = window.first ? '' : 'This clip continues directly from the one before it.';
+  const overview = `${lengthOf(seconds)} video${many ? ` in ${shots.length} connected shots` : scene.storyboard ? '' : ' in one continuous shot'}.`, carried = window.first ? '' : 'This clip continues directly from the one before it.';
   // Who everyone is has been said already; a pronoun left behind gets its name back.
   let who = '';
   const shared = splitSentences(plain(scene.shared)).map(line => {
@@ -316,7 +324,9 @@ function writeClip(id, scene, window) {
     who = '';
     return sentence(named);
   }).filter(Boolean).join(' ');
-  const frames = [scene.firstFrame && window.first ? `Open on ${tag(id, scene.firstFrame)} as the exact first frame.` : '', scene.lastFrame && window.last ? `End on ${tag(id, scene.lastFrame)} as the exact last frame.` : ''].filter(Boolean);
+  // Magi-2 is given its first and last frames as frame images, not as references.
+  const frames = (id === 'magi' ? [scene.firstFrame && window.first ? 'The video starts exactly on the supplied first frame.' : '', scene.lastFrame && window.last ? 'It ends exactly on the supplied last frame.' : '']
+    : [scene.firstFrame && window.first ? `Open on ${tag(id, scene.firstFrame)} as the exact first frame.` : '', scene.lastFrame && window.last ? `End on ${tag(id, scene.lastFrame)} as the exact last frame.` : '']).filter(Boolean);
   const told = cut.flatMap(shot => [shot.opening, ...shot.beats, ...shot.beats.map(beat => beat.lead)]).map(part => part?.text ?? '').join(' '), shown = scene.frames.filter(frame => told.includes(`<${frame.label}>`));
   if (shown.length) frames.push(`${list(shown.map(frame => tag(id, frame.label)))} ${shown.length > 1 ? 'are storyboard frames, in order' : 'is a storyboard frame'}. ${shown[0].sketch ? `Follow ${shown.length > 1 ? 'their' : 'its'} framing and subject placement, not ${shown.length > 1 ? 'their' : 'its'} drawing style.` : `The video shows ${shown.length > 1 ? 'each one' : 'it'} exactly where it is named below.`}`);
   const sources = scene.sources.filter(source => ![scene.firstFrame, scene.lastFrame].includes(source.label)).map(source => `${tag(id, source.label)} is ${closed(plain(source.text))}`);
@@ -344,6 +354,22 @@ function writeClip(id, scene, window) {
     }
     const kept = join([shared, positives]);
     lines.push('', join([kept ? `Throughout: ${kept}` : '', sound ? `Ambient sound: ${sound}` : '', music ? `Music: ${music}` : sound ? 'No BGM; generate only environmental sounds and action sounds.' : 'No BGM and no sound effects.', negatives, noCaptions ? 'No subtitles.' : '']));
+  } else if (id === 'magi') {
+    // Plain prose with no headings: the shots and cuts come first, the sound last.
+    const cuts = shots.slice(1).map(shot => digits(shot.start));
+    const opening = many ? `${lengthOf(seconds)} video in ${shots.length} shots, with ${cuts.length > 1 ? `hard cuts at ${list(cuts)}` : `a hard cut at ${cuts[0]}`} seconds.` : `${lengthOf(seconds)} video in one continuous shot with no cuts.`;
+    lines.push(join([opening, carried, summary]), '', ...frames);
+    for (const subject of scene.subjects) lines.push(join([sentence(introduce(subject, plain)), useReference(id, subject), subject.voice ? `${capital(possessive(subject.name))} voice: ${closed(subject.voice)}` : '']));
+    lines.push(...sources, '', join([shared, style, positives]), '');
+    for (const [i, shot] of shots.entries()) {
+      const begins = lead(shot);
+      if (many) lines.push(`Shot ${i + 1}, ${digits(shot.start)}–${digits(shot.end)} s: ${begins}`, ...rows(shot));
+      else lines.push(...(shot.segments.length ? [begins, ...rows(shot)].filter(Boolean) : [`${TIMES[id].range(shot.start, shot.end)} ${begins}`]));
+    }
+    // The soundtrack is made with the picture, so whatever is not wanted has to be said.
+    const voices = scene.languages.length > 0 || /\b(?:voices?|chatter|crowds?|speech|talk\w*|murmur\w*|sing\w*|choir)\b/i.test(`${sound} ${music}`);
+    const without = [music ? '' : 'no music', sound ? '' : 'no ambient sound', voices ? '' : 'no voices', noCaptions ? 'no subtitles' : ''].filter(Boolean);
+    lines.push('', join([sound || music ? `Audio: ${join([sound, music ? `Music: ${music}` : ''])}` : '', scene.speakers > 1 ? 'Only one person speaks at a time.' : '', without.length ? sentence(without.join(', ')) : '', negatives]));
   } else {
     lines.push(join([overview, carried, summary]), '', ...frames, ...scene.subjects.map(subject => useReference(id, subject)).filter(Boolean), ...sources, '');
     const people = scene.subjects.filter(subject => subject.description || subject.voice).map(subject => join([sentence(introduce(subject, plain)), voice(subject)])), setting = join([shared, style, positives]);
@@ -397,6 +423,10 @@ export function formatForModel(id, script, options = {}) {
   if (apart.length) nameFrames(scene, apart);
   const dialogue = [...script.matchAll(/<d>\s*(?:\[([^\]\n]{1,50})\])?/g)], narration = script.replace(/<d>[\s\S]*?<\/d>/g, '');
   scene.languages = [...new Set(dialogue.map(match => match[1]?.trim() ?? ''))];
+  scene.speakers = new Set([...script.matchAll(/\(S(\d+)\)/g)].map(match => match[1])).size;
+  // Magi-2 takes exact first and last frames as frame images of their own.
+  const frameImages = id === 'magi' ? [scene.firstFrame, scene.lastFrame].filter(Boolean) : [];
+  if (frameImages.length) scene.frameWords = Object.fromEntries([[scene.firstFrame, 'the first frame'], [scene.lastFrame, 'the last frame']].filter(([label]) => label));
   scene.captions = /\b(?:subtitles?|captions?)\b/i.test(narration.replace(/\b(?:no|without|avoid|omit)\s+(?:any\s+)?(?:\w+,?\s+(?:or\s+|and\s+)?){0,3}?(?:subtitles?|captions?)\b/gi, ''));
   const clips = clipsOf(scene, model), notes = [], warnings = [];
   const parts = clips.map(clip => ({ text: writeClip(id, scene, clip), start: clip.start, end: clip.end, seconds: clip.seconds }));
@@ -407,7 +437,12 @@ export function formatForModel(id, script, options = {}) {
   if (scene.estimated) notes.push('Some shots have no action times, so those here are estimates. Set them in the timeline.');
   else if (model.step === 1 && scene.shots.some(shot => [shot.start, ...shot.beats.flatMap(beat => [beat.start, beat.end])].some(time => Math.abs(time - Math.round(time)) > 0.05))) notes.push('Times are rounded to whole seconds, which is how Seedance reads them.');
   const counts = { picture: 0, video: 0, audio: 0 }, assets = (options.assets ?? []).map(asset => `${{ picture: 'Picture', video: 'Video', audio: 'Audio' }[asset.type]} ${++counts[asset.type]}`);
-  if (assets.length) notes.push(`Upload your references in this order: ${assets.map(asset => tag(id, asset)).join(', ')}.`);
+  const uploads = assets.filter(asset => !frameImages.includes(asset));
+  if (frameImages.length) {
+    notes.push(`Give ${list(frameImages)} to ${model.name} as ${scene.firstFrame && scene.lastFrame ? 'its first and last frames' : scene.firstFrame ? 'its first frame' : 'its last frame'}, not as ${frameImages.length > 1 ? 'references' : 'a reference'}.`);
+    counts.picture -= frameImages.filter(label => assets.includes(label)).length;
+    if (uploads.length) warnings.push(`${model.name} cannot take first or last frames and references in the same video. Leave out the frames or ${list(uploads)}.`);
+  } else if (uploads.length) notes.push(`Upload your references in this order: ${uploads.map(asset => tag(id, asset)).join(', ')}.`);
   for (const [type, limit] of Object.entries(model.references)) if (counts[type] > limit) warnings.push(`${model.name} takes up to ${limit} ${{ picture: 'images', video: 'videos', audio: 'audio clips' }[type]}, and this scene has ${counts[type]}.`);
   const unused = assets.filter(asset => !scene.frames.some(frame => frame.label === asset) && !new RegExp(`\\b${asset}(?!\\d)`).test(script));
   if (unused.length) warnings.push(`The script never mentions ${list(unused)}, so this prompt does not use ${unused.length > 1 ? 'them' : 'it'}.`);

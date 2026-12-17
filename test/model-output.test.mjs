@@ -15,7 +15,7 @@ function setup(options = {}) {
 
 test('choosing a model shows the script in its layout, and H3 brings the script back', () => {
   const ui = setup();
-  assert.deepEqual(ui.els['model-formats'].children.map(button => button.textContent), ['MiniMax H3', 'HappyWan', 'PixVerse V7', 'Seedance 2.5']);
+  assert.deepEqual(ui.els['model-formats'].children.map(button => button.textContent), ['MiniMax H3', 'HappyWan', 'PixVerse V7', 'Seedance 2.5', 'Magi-2']);
   assert.equal(ui.els['model-output-view'].hidden, true); assert.equal(ui.output.text, '');
   ui.choose('seedance');
   assert.equal(ui.els['h3-output'].hidden, true); assert.match(ui.els['model-output'].value, /0s-5s: A fox sits\. It turns\./); assert.equal(ui.output.name, 'Seedance 2.5'); assert.equal(ui.output.text, ui.els['model-output'].value);

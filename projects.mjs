@@ -9,7 +9,7 @@ const MODES = ['t2v', 'i2v', 'fl2v', 'l2v', 'reference', 'frames'];
 const FRAME_USES = ['exact', 'layout'];
 const FORMATS = ['h3', 'storyboard'];
 // What a brief is written for. Storyboard is H3 through ComfyUI's Storyboard Director.
-const TARGETS = ['h3', 'storyboard', 'happywan', 'pixverse', 'seedance'];
+const TARGETS = ['h3', 'storyboard', 'happywan', 'pixverse', 'seedance', 'magi'];
 const OUTPUT_MODELS = TARGETS.filter(target => target !== 'storyboard');
 const ASSET_TYPES = ['picture', 'audio', 'video'];
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

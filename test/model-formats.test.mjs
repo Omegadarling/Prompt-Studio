@@ -5,14 +5,14 @@ import { formatForModel, videoModel, VIDEO_MODELS } from '../model-formats.mjs';
 const h3 = (body, { sound = 'Quiet room tone.', music = 'N/A', before = '' } = {}) => `${before}integrated_multimodal_description:\n${body}\n\noverall_soundscape:\n${sound}\n\nnon_diegetic_music:\n${music}`;
 const reference = (definitions, body, { retention = '', summary = 'A scene.', sound = 'Wind.', music = 'N/A' } = {}) => `subject_definitions:\n${definitions}\n\nsummary:\n[reference generation] ${summary}\n\nretention_analysis:\n${retention}\n\ndetailed_description:\n${body}\n\noverall_soundscape:\n${sound}\n\nnon_diegetic_music:\n${music}`;
 const text = (id, script, options) => formatForModel(id, script, options).parts.map(part => part.text).join('\n=====\n');
-const others = ['happywan', 'pixverse', 'seedance'];
+const others = ['happywan', 'pixverse', 'seedance', 'magi'];
 const picture = { type: 'picture', description: 'A reference.' };
 
 const scene = h3('[Shot 1] Mira stands at a dark door in the rain. From 0 to 3 seconds, Mira knocks three times. From 1 to 2.5 seconds, Mira (S1) says with synchronized mouth movement, <d>[English] Hello? Is "anyone" in?</d> From 3 to 5 seconds, a light comes on. [Shot 2] At 00:05.000, the camera cuts inside. From 5 to 8 seconds, Captain Hale opens the door. At 9 seconds, a clock strikes. No subtitles. Keep the lamp lit.', { sound: 'Steady rain and distant thunder.', music: 'A quiet cello.' });
 
 test('the script itself is returned untouched for MiniMax H3', () => {
   assert.deepEqual(formatForModel('h3', scene, { duration: 10 }).parts, [{ text: scene, start: 0, end: 10, seconds: 10 }]);
-  assert.deepEqual(VIDEO_MODELS.map(model => model.id), ['h3', 'happywan', 'pixverse', 'seedance']);
+  assert.deepEqual(VIDEO_MODELS.map(model => model.id), ['h3', 'happywan', 'pixverse', 'seedance', 'magi']);
   assert.throws(() => formatForModel('sora', scene), /Choose one of the listed/); assert.throws(() => formatForModel('seedance', '  '), /Generate or paste/);
   assert.throws(() => formatForModel('seedance', 'overall_soundscape:\nWind.'), /main description is missing/);
 });
@@ -62,6 +62,33 @@ Shot 2 (5s-10s): The camera cuts inside. Keep the lamp lit.
 Ambient sound: Steady rain and distant thunder. Music: A quiet cello. No subtitles.`);
 });
 
+test('Magi-2 gets plain prose: shots and cuts first, timed beats, then one Audio line', () => {
+  const two = scene.replace('Captain Hale opens the door.', 'Captain Hale (S2) says, <d>[English] Who is it?</d>');
+  assert.equal(text('magi', two, { duration: 10 }), `A 10-second video in 2 shots, with a hard cut at 5 seconds.
+
+Shot 1, 0–5 s: Mira stands at a dark door in the rain.
+0–3 s: Mira knocks three times. From 1 to 2.5 s, Mira says in English: "Hello? Is 'anyone' in?"
+3–5 s: A light comes on.
+Shot 2, 5–10 s: The camera cuts inside. Keep the lamp lit.
+5–8 s: Captain Hale says in English: "Who is it?"
+8–9 s: The shot holds on this moment.
+9–10 s: A clock strikes.
+
+Audio: Steady rain and distant thunder. Music: A quiet cello. Only one person speaks at a time. No subtitles.`);
+  assert.equal(text('magi', h3('[Shot 1] A fox sleeps.', { sound: 'N/A' })), 'A 5-second video in one continuous shot with no cuts.\n\n0–5 s: A fox sleeps.\n\nNo music, no ambient sound, no voices.');
+  assert.match(text('magi', h3('[Shot 1] A fox sleeps.', { sound: 'A crowd murmurs.' })), /Audio: A crowd murmurs\. No music\.$/);
+  assert.match(text('magi', h3('[Shot 1] A fox sleeps.'), { duration: 8 }), /^An 8-second video/);
+});
+
+test('Magi-2 takes exact frames as frame images, apart from its references', () => {
+  const both = h3('[Shot 1] A flower is closed. From 0 to 8 seconds, it opens into <Picture 2>.', { before: 'How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the 8.00-second mark of the target video.\n\n' });
+  const result = formatForModel('magi', both, { duration: 8, assets: [picture, picture] });
+  assert.match(result.parts[0].text, /The video starts exactly on the supplied first frame\.\nIt ends exactly on the supplied last frame\.\n\nA flower is closed\.\n0–8 s: It opens into the last frame\./); assert.doesNotMatch(result.parts[0].text, /Image/);
+  assert.equal(result.notes.at(-1), 'Give Picture 1 and Picture 2 to Magi-2 as its first and last frames, not as references.'); assert.deepEqual(result.warnings, []);
+  assert.match(formatForModel('magi', both, { duration: 8, assets: [picture, picture, picture] }).warnings[0], /cannot take first or last frames and references in the same video\. Leave out the frames or Picture 3\./);
+  assert.match(formatForModel('magi', scene, { duration: 10, assets: Array(11).fill(picture) }).warnings.join(' '), /takes up to 10 images, and this scene has 11/);
+});
+
 test('references become each model’s own tags, with who they are and what to take from them', () => {
   const script = reference('<Subject 1> is the courier robot identity from <Picture 1>; exclude that image\'s background and pose.\n<Subject 2> is the spacious station from <Picture 2>, featuring brass arches; exclude any people from that image.\n<Subject 3> is Hale. A tall man in a yellow coat. Reference sources: <Picture 3>, <Picture 4>. Speaking voice: A low, warm baritone.',
     'Soft 3D animation. [Shot 1] The <Subject 1> waits in <Subject 2>. From 0 to 4 seconds, <Subject 1> looks up. From 4 to 8 seconds, <Subject 3>, Hale (S1) (speaking voice: A low, warm baritone.) says gently, <d>[French] Bonjour.</d>',
@@ -70,6 +97,8 @@ test('references become each model’s own tags, with who they are and what to t
   const wan = text('happywan', script, options);
   for (const line of ['The video places the courier robot in the spacious station.', '- The courier robot. Use @Image1 for the courier robot, exactly as shown; ignore its background and pose.', '- The spacious station featuring brass arches. Use @Image2 for the main features of the spacious station; ignore any people.',
     '- Hale, a tall man in a yellow coat. Use @Image3 and @Image4 as loose inspiration for Hale. Voice: A low, warm baritone.', 'Aesthetics: Soft 3D animation.', 'All dialogue is in French.', 'The courier robot waits in the spacious station.', '4–8s: Hale says gently, "Bonjour."']) assert.ok(wan.includes(line), `${line}\n---\n${wan}`);
+  const magi = text('magi', script, options); assert.match(magi, /The courier robot\. Use Image 1 for the courier robot, exactly as shown; ignore its background and pose\./); assert.match(magi, /Hale’s voice: A low, warm baritone\./); assert.match(magi, /4–8 s: Hale says gently in French: "Bonjour\."/);
+  assert.equal(formatForModel('magi', script, options).notes.at(-1), 'Upload your references in this order: Image 1, Image 2, Image 3, Image 4.');
   const verse = text('pixverse', script, options); assert.match(verse, /Use @image1 for the courier robot/); assert.match(verse, /4–8 s: Hale says gently in natural French: "Bonjour\."/);
   const dance = text('seedance', script, options);
   assert.match(dance, /^@Image1 is the courier robot; keep this look exactly, and ignore its background and pose\.\n@Image2 is the spacious station featuring brass arches; keep the main features, and ignore any people\.\n@Image3 \(with @Image4\) is Hale, a tall man in a yellow coat; use it as loose inspiration\.\nHale’s voice: A low, warm baritone\./);
@@ -216,8 +245,8 @@ N/A`;
 const pictures = count => Array.from({ length: count }, () => ({ type: 'picture', description: '' }));
 
 test('storyboard frames are introduced once and shown at their own times in every model', () => {
-  for (const id of ['happywan', 'pixverse', 'seedance']) {
-    const { parts: [{ text }], warnings } = formatForModel(id, framed, { outputFormat: 'h3', duration: 12, assets: pictures(4) }), at = number => id === 'pixverse' ? `@image${number}` : `@Image${number}`;
+  for (const id of others) {
+    const { parts: [{ text }], warnings } = formatForModel(id, framed, { outputFormat: 'h3', duration: 12, assets: pictures(4) }), at = number => id === 'magi' ? `Image ${number}` : id === 'pixverse' ? `@image${number}` : `@Image${number}`;
     assert.ok(text.includes(`${at(1)}, ${at(2)} and ${at(3)} are storyboard frames, in order. The video shows each one exactly where it is named below.`), id);
     assert.ok(text.includes(`The shot begins from ${at(1)}. Rook lies on a bench.`), id); assert.ok(text.includes(`The camera cuts to a shot that begins from ${at(2)}. A close-up of Rook.`), id);
     assert.match(text, new RegExp(`8(?:s-9s|–8\\.5 ?s): The shot passes through ${at(3)}\\.`), id); assert.doesNotMatch(text, /keyframe|\[Shot|<Picture|Rook: Rook/, id); assert.deepEqual(warnings, [], id);

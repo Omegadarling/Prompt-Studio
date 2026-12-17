@@ -1,6 +1,6 @@
 # Prompt Studio — project notes
 
-Version 2.0.1. Read this file before editing or adding features. If `LOCAL_NOTES.md` is present, read it for private deployment history and machine-specific decisions. Keep that file, runtime state, credentials, personal launchers, and deployment receipts out of the public repository.
+Version 2.1.0. Read this file before editing or adding features. If `LOCAL_NOTES.md` is present, read it for private deployment history and machine-specific decisions. Keep that file, runtime state, credentials, personal launchers, and deployment receipts out of the public repository.
 
 ## Workspace redesign (2.0.0)
 
@@ -45,9 +45,10 @@ Version 2.0.1. Read this file before editing or adding features. If `LOCAL_NOTES
 
 ## Other video models (2.0.0)
 
-- `model-formats.mjs` rewrites a finished script for HappyWan, PixVerse V7 and Seedance 2.5. It is deterministic, runs in the browser and never calls a model. It reads the script through `timeline.mjs`, so anything the timeline understands converts. Spoken words are copied exactly.
+- `model-formats.mjs` rewrites a finished script for HappyWan, PixVerse V7, Seedance 2.5 and Magi-2 (2.1.0). It is deterministic, runs in the browser and never calls a model. It reads the script through `timeline.mjs`, so anything the timeline understands converts. Spoken words are copied exactly.
 - Rules come from the makers' own pages, read on 2026-12-16: [HappyWan guide](https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide) and [API limits](https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference), [Seedance 2.5 guide](https://docs.byteplus.com/en/docs/modelark/seedance-2-5-prompt-guide) and [limits](https://docs.byteplus.com/en/docs/ModelArk/2607688), [PixVerse V7 guide](https://pixverse.ai/en/blog/pixverse-v7-prompt-guide) and [launch page](https://pixverse.ai/en/blog/pixverse-unveils-v7). Limits are in `VIDEO_MODELS`. Recheck the pages before changing them, and do not copy guide text.
 - Seedance reads whole seconds. Rounding happens once, in `laidOut`, so ranges stay back to back. Videos over a model's limit are split at a cut, join or pause (`clipsOf`).
+- Magi-2 (2.1.0): Sand AI publishes no prompt guide. Its Hugging Face card covers only a 10-second research preview, so the layout and limits follow the hosted API's [prompting guide](https://runware.ai/docs/models/sandai-magi-2/guides/prompting), read on 2026-12-17: 4–30 whole seconds, 15,000 characters, 10 images, 5 videos and 5 audio clips. The prompt is prose without headings. Exact first and last frames are separate frame images that cannot be combined with references, so they are named in words, left out of the upload order and warned about when references are present. Because the sound is generated with the picture, anything unwanted (music, ambience, voices, subtitles) is ruled out in words.
 - `public/model-output.js` follows the script until someone edits the converted text. From then on their wording is kept and only marked as outdated.
 - To add a model: an entry in `VIDEO_MODELS`, its time notation in `TIMES`, a branch in `writeClip`, and the target in `projects.mjs`. `FORMAT_ROUNDS=20000 node --test test/model-formats.test.mjs` runs random scripts through all of them.
 
@@ -173,7 +174,7 @@ Node.js 22+ runs the server and CLI with no npm dependencies. `npm start` serves
 | `public/result-history.js` | Versions of the result with undo, redo and reopening. |
 | `public/model-output.js` | Shows the script in another model's layout and keeps wording edited there. |
 | `public/frame-list.js` | Storyboard rows: pictures, times, texts, reordering. |
-| `model-formats.mjs` | Converts a script for HappyWan, PixVerse V7 and Seedance 2.5, with their limits. |
+| `model-formats.mjs` | Converts a script for HappyWan, PixVerse V7, Seedance 2.5 and Magi-2, with their limits. |
 | `storyboard-plan.mjs` | Chunk and storyboard-picture timing shared by browser and server. |
 | `storyboard-frames.mjs` | Planner rules, script wording, checks and ComfyUI settings for storyboard pictures. |
 | `public/completion-sounds.js` | Browser-local notification cues and volume, synthesized Web Audio, and gesture unlock. |
