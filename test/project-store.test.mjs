@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listSavedProjects, saveSavedProject, readSavedProject, duplicateSavedProject, deleteSavedProject } from '../project-store.mjs';
+import { listSavedProjects, saveSavedProject, readSavedProject, duplicateSavedProject, deleteSavedProject, saveDraft, readDraft, listDrafts, deleteDraft } from '../project-store.mjs';
 
 function project() {
   return {
@@ -190,4 +190,37 @@ test('delete refuses a missing or concurrently updated project and preserves fai
     else assert.equal(tx.deletedKey, undefined);
     await rejected;
   }
+});
+
+// Walk a cursor over records, the way the browser does, until it reports the end.
+async function walk(transaction, records) {
+  const deleted = [];
+  for (const value of [...records, null]) {
+    transaction.request.result = value && { value, delete: () => deleted.push(value.id), continue() {} };
+    transaction.request.onsuccess();
+  }
+  transaction.oncomplete(); await tick();
+  return deleted;
+}
+
+test('a draft keeps its files and state under the tab, and never shows up as a project', async t => {
+  const db = controlledDatabase(t), file = { name: 'frame.png' };
+  const saving = saveDraft('tab-abc123', { project: project(), files: [{ assetId: 'asset-1', file }], projectId: 'saved-1', dirty: true }); await tick();
+  const { record } = db.transactions[0]; assert.equal(record.id, 'draft:tab-abc123'); assert.equal(record.title, 'Fern scene'); assert.equal('name' in record, false); assert.deepEqual(record.files[0].file, file);
+  db.transactions[0].oncomplete(); assert.equal((await saving).savedAt, record.savedAt);
+  const reading = readDraft('tab-abc123'); await tick(); assert.equal(db.transactions[1].key, 'draft:tab-abc123'); db.transactions[1].request.result = record; db.transactions[1].request.onsuccess(); db.transactions[1].oncomplete();
+  const draft = await reading; assert.equal(draft.projectId, 'saved-1'); assert.equal(draft.dirty, true); assert.equal(draft.project.fields.prompt, 'A robot waters a fern.'); assert.equal(draft.files.length, 1);
+  const listing = listSavedProjects(); await tick(); await walk(db.transactions[2], [record, { id: 'p1', name: 'Real project', updatedAt: '2026-12-01T00:00:00.000Z' }]);
+  assert.deepEqual((await listing).map(item => item.name), ['Real project']);
+});
+
+test('drafts with unsaved work are listed newest first, and old ones are cleared away', async t => {
+  const db = controlledDatabase(t), now = Date.parse('2026-12-16T12:00:00Z'), listing = listDrafts(now); await tick();
+  const deleted = await walk(db.transactions[0], [
+    { id: 'draft:tab-older1', title: 'Older', savedAt: '2026-12-10T00:00:00.000Z', dirty: true }, { id: 'draft:tab-newer1', title: 'Newer', savedAt: '2026-12-15T00:00:00.000Z', dirty: true },
+    { id: 'draft:tab-saved1', title: 'Saved', savedAt: '2026-12-15T00:00:00.000Z', dirty: false }, { id: 'draft:tab-stale1', title: 'Stale', savedAt: '2026-10-01T00:00:00.000Z', dirty: true }, { id: 'p1', name: 'Project', updatedAt: '2026-01-01T00:00:00.000Z' },
+  ]);
+  assert.deepEqual((await listing).map(item => [item.id, item.title]), [['tab-newer1', 'Newer'], ['tab-older1', 'Older']]); assert.deepEqual(deleted, ['draft:tab-stale1'], 'projects are never cleared');
+  const removing = deleteDraft('tab-older1'); await tick(); assert.equal(db.transactions[1].deletedKey, 'draft:tab-older1'); db.transactions[1].oncomplete(); await removing;
+  await assert.rejects(saveDraft('../x', { project: project() }), /cannot be kept/);
 });

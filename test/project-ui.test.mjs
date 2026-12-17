@@ -38,7 +38,28 @@ function library() {
   };
 }
 
-async function createUI({ store = library(), available = true, videoDuration = 10, videoFailure = false, collapsible = false } = {}) {
+// What a browser shares between tabs, and what each tab keeps for itself.
+function browser() {
+  const drafts = new Map(), channels = new Set();
+  return {
+    drafts,
+    store: {
+      async saveDraft(id, draft) { drafts.set(id, { ...draft, project: clone(draft.project), savedAt: new Date().toISOString() }); },
+      async readDraft(id) { const draft = drafts.get(id); return draft ? { ...draft, project: clone(draft.project) } : null; },
+      async listDrafts() { return [...drafts].filter(([, draft]) => draft.dirty).map(([id, draft]) => ({ id, title: draft.project.name, savedAt: draft.savedAt })); },
+      async deleteDraft(id) { drafts.delete(id); },
+    },
+    BroadcastChannel: class {
+      constructor() { channels.add(this); this.listeners = []; }
+      addEventListener(_type, listener) { this.listeners.push(listener); }
+      postMessage(data) { for (const channel of channels) if (channel !== this) for (const listener of channel.listeners) listener({ data }); }
+    },
+    closeTabs() { channels.clear(); },
+  };
+}
+const tabStorage = (values = new Map()) => ({ values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) });
+
+async function createUI({ store = library(), available = true, videoDuration = 10, videoFailure = false, collapsible = false, shared = null, tab = null } = {}) {
   // Spy on successful app actions without pretending to verify real audio playback.
   const sounds = { selected: { completion: 'none', error: 'none', repair: 'none' }, volume: 100, calls: 0, completed: [], previews: [] };
   const createCompletionSounds = () => ({
@@ -111,9 +132,11 @@ async function createUI({ store = library(), available = true, videoDuration = 1
   const context = createContext({ ...appModules, createCompletionSounds,
     listSavedProjects: store.listSavedProjects.bind(store), saveSavedProject: store.saveSavedProject.bind(store), readSavedProject: store.readSavedProject.bind(store),
     duplicateSavedProject: store.duplicateSavedProject.bind(store), deleteSavedProject: store.deleteSavedProject.bind(store),
+    ...(shared ? { ...shared.store, BroadcastChannel: shared.BroadcastChannel } : {}),
     document: { getElementById: get, createElement: element, addEventListener() {}, removeEventListener() {}, body: { append() {} },
       ...(collapsible ? { querySelectorAll: selector => selector === 'details[data-collapse-key]' ? sections : [] } : {}) },
     window: { addEventListener(name, callback) { windowEvents[name] = callback; }, confirm() { throw new Error('Use inline confirmation.'); },
+      ...(tab ? { sessionStorage: tab } : {}),
       ...(collapsible ? { localStorage: { getItem: key => sectionPreferences.get(key) ?? null, setItem: (key, value) => sectionPreferences.set(key, value) } } : {}) },
     navigator: {}, Blob, File, AbortController, TextEncoder, clearTimeout,
     btoa: value => Buffer.from(value, 'binary').toString('base64'), atob: value => Buffer.from(value, 'base64').toString('binary'),
@@ -1306,4 +1329,37 @@ test('ComfyUI gets node settings for exact frames, and problems are named before
   ui.finish(3, { text: script, storyboardInputs: { shared_continuity: '', script }, storyboardReport: 'Times.', validation: valid }); await generating;
   assert.match(ui.get('storyboard-frames-note').textContent, /“global time” and enter these seconds: frame 1 at 0\.00, frame 2 at 6\.40, frame 3 at 12\.90\./); assert.equal(ui.get('storyboard-frames-note').hidden, false);
   ui.set('frame-use', 'layout', 'change'); assert.match(ui.get('frame-use-help').textContent, /not how it is drawn/);
+});
+
+// ---- Work that was never saved --------------------------------------------------
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('unsaved work comes back in the same tab, files included, and leaving it needs no warning', async () => {
+  const shared = browser(), tab = tabStorage(), ui = await createStoryboard({ shared, tab }); ui.set('output', timelineH3);
+  assert.equal(ui.beforeUnload(), true, 'not kept yet'); await pause(1150); assert.equal(ui.beforeUnload(), false, 'kept, so nothing can be lost');
+  shared.closeTabs();
+  const again = await createUI({ shared, tab, available: false }); await pause(250);
+  assert.equal(again.get('prompt').value, 'Rook wakes in an empty station.'); assert.equal(again.get('output').value, timelineH3); assert.equal(again.get('frame-list').children.length, 3); assert.ok(frameRow(again, 0).image);
+  assert.match(again.get('project-status').textContent, /Unsaved changes/); assert.match(again.get('feedback').textContent, /Picked up where you left off/);
+  again.set('prompt', ''); again.set('output', ''); for (let i = 0; i < 3; i++) frameRow(again, 0).remove.listeners.click(); await pause(1150); assert.equal(shared.drafts.size, 0, 'an empty page keeps nothing');
+});
+
+test('a new tab offers work from a closed one, and a duplicated tab never shares a draft', async () => {
+  const shared = browser(), tab = tabStorage(), first = await createUI({ shared, tab }); first.set('project-name', 'Harbour'); first.set('prompt', 'A boat leaves.'); await pause(1150);
+  const copy = tabStorage(new Map(tab.values)), twin = await createUI({ shared, tab: copy }); await pause(250);
+  assert.equal(twin.get('prompt').value, 'A boat leaves.'); assert.notEqual(copy.values.get('prompt-studio:tab'), tab.values.get('prompt-studio:tab'));
+  twin.set('prompt', 'A boat returns.'); await pause(1150); assert.deepEqual([...shared.drafts.values()].map(draft => draft.project.fields.prompt).sort(), ['A boat leaves.', 'A boat returns.']);
+  const open = await createUI({ shared, tab: tabStorage() }); await pause(250); assert.equal(open.get('result-drafts').hidden, true, 'work in open tabs is not up for grabs');
+  shared.closeTabs(); const later = await createUI({ shared, tab: tabStorage() }); await pause(250);
+  assert.equal(later.get('result-drafts').children.length, 2); const row = later.get('result-drafts').children[0]; assert.match(row.children[0].textContent, /Unsaved work from .*“Harbour”/);
+  await row.children[1].listeners.click(); assert.equal(later.get('prompt').value, 'A boat leaves.'); assert.equal(shared.drafts.size, 2, 'it moved to this tab'); assert.equal(later.get('result-drafts').hidden, true);
+});
+
+test('a check that cannot run says so, and an empty reference card never blocks one', async () => {
+  const ui = await createUI(); ui.set('prompt', 'A robot waves.'); ui.set('mode', 'reference', 'change'); ui.click('asset-add'); ui.set('output', timelineH3);
+  await pause(1000); assert.equal(ui.requests[0].path, '/api/validate'); assert.equal(ui.requests[0].input.assets[0].description, 'Not described yet.');
+  ui.finish(0, { error: 'The app is restarting.' }, false); await nextTask();
+  assert.equal(ui.get('validation-title').textContent, 'Not checked'); assert.match(ui.get('validation-description').textContent, /could not run\. The app is restarting\./); assert.equal(ui.get('error-message').textContent, '', 'and it does not interrupt');
+  const again = ui.click('validate-button'); ui.finish(1, valid); await again; assert.equal(ui.get('validation-title').textContent, 'Structural checks passed');
 });

@@ -188,7 +188,7 @@ function syncChip() {
   const errors = checks.querySelectorAll('.validation-errors li').length, warnings = checks.querySelectorAll('.validation-warnings li').length, state = checks.dataset.state;
   const pending = !errors && !warnings && state === 'warning';
   chip.hidden = state === 'empty'; chip.dataset.state = pending ? '' : state;
-  chip.textContent = errors ? `! ${errors} ${errors === 1 ? 'issue' : 'issues'}` : warnings ? `${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : pending ? 'Checking soon' : '✓ Checked';
+  chip.textContent = errors ? `! ${errors} ${errors === 1 ? 'issue' : 'issues'}` : warnings ? `${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : pending ? $('validation-title').textContent === 'Not checked' ? 'Not checked' : 'Checking soon' : '✓ Checked';
 }
 new MutationObserver(syncChip).observe(checks, { attributes: true, attributeFilter: ['data-state'], childList: true, subtree: true });
 chip.addEventListener('click', () => { checks.scrollIntoView({ block: 'center' }); $('validate-button').focus({ preventScroll: true }); });

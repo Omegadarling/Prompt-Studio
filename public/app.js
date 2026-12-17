@@ -331,15 +331,23 @@ async function captureProject() {
 
 // ---- Drafts: the open work is kept by itself, so a reload or a closed tab loses nothing.
 
-const draftId = (() => {
+function tabId(renew = false) {
   try {
     const key = 'prompt-studio:tab', known = window.sessionStorage.getItem(key);
-    if (/^tab-[a-z0-9-]{6,60}$/.test(known ?? '')) return known;
+    if (!renew && /^tab-[a-z0-9-]{6,60}$/.test(known ?? '')) return known;
     const id = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     window.sessionStorage.setItem(key, id);
     return id;
   } catch { return ''; /* Without it, leaving with unsaved work still asks first. */ }
-})();
+}
+let draftId = tabId();
+
+// Other open tabs have drafts of their own, so they answer with theirs. A tab
+// that was duplicated starts out with the id of the first one and needs its own.
+const openTabs = new Set();
+const tabs = draftId && typeof BroadcastChannel === 'function' ? new BroadcastChannel('prompt-studio:tabs') : null;
+tabs?.addEventListener('message', ({ data }) => { if (data === 'who') tabs.postMessage({ tab: draftId }); else if (typeof data?.tab === 'string') openTabs.add(data.tab); });
+tabs?.postMessage('who');
 
 function workIsEmpty() {
   return ![els.prompt, els['rewrite-instructions'], els['exact-text'], els.output, els['shared-continuity-output']].some(field => field.value.trim()) && !assets.length && !characterVoices.length;
@@ -373,14 +381,16 @@ function openDraft(draft, message) {
 async function resumeDraft() {
   if (!draftId) return;
   try {
+    if (tabs) await new Promise(resolve => setTimeout(resolve, 150));
     const draft = await readDraft(draftId);
+    if (openTabs.has(draftId)) draftId = tabId(true);
     if (draft && workIsEmpty() && !generating) { openDraft(draft, 'Picked up where you left off.'); return; }
     renderDrafts(await listDrafts());
   } catch { /* The page still works without kept drafts. */ }
 }
 
 function renderDrafts(drafts) {
-  const others = drafts.filter(draft => draft.id !== draftId).slice(0, 3);
+  const others = drafts.filter(draft => draft.id !== draftId && !openTabs.has(draft.id)).slice(0, 3);
   els['result-drafts'].hidden = !others.length;
   els['result-drafts'].replaceChildren();
   for (const draft of others) {
@@ -2468,7 +2478,8 @@ function getResultInput() {
   input.duration = resultDuration ?? input.duration;
   // A result keeps the storyboard it was made with, whatever the brief says by now.
   const references = assets.filter(asset => !asset.frame || !resultFrames && asset.description.trim());
-  input.assets = input.mode === 't2v' ? [] : references.map(({ id, type, description }) => ({ id, type, description }));
+  // A card that is still empty does not stand in the way of checking a script.
+  input.assets = input.mode === 't2v' ? [] : references.map(({ id, type, description }) => ({ id, type, description: description.trim() ? description : 'Not described yet.' }));
   delete input.frames; delete input.frameUse;
   if (resultFrames) Object.assign(input, { mode: 'reference', frameUse: resultFrameUse,
     frames: resultFrames.filter(frame => hasStoryboardOutput() || frame.start <= input.duration).map(({ start, cut, description }) => ({ start, cut, description })) });
@@ -2723,7 +2734,10 @@ async function validate({ quiet = false } = {}) {
       if (!quiet) announce(`${els['validation-title'].textContent}. ${els['validation-description'].textContent}`);
     }
   } catch (error) {
-    if (checkedRevision === revision && !quiet) showError(error.message);
+    if (checkedRevision === revision) {
+      if (quiet) { els['validation-title'].textContent = 'Not checked'; els['validation-description'].textContent = `The check could not run. ${error.message}`; }
+      else showError(error.message);
+    }
   }
   finally { if (!quiet) validating = false; updateActions(); }
 }
