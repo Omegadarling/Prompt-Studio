@@ -1,9 +1,10 @@
 import { normalizeJob, jobPlan, STORYBOARD_FIELDS } from './storyboard.mjs';
 import { framesApart } from './storyboard-plan.mjs';
-import { FRAME_CUT, fitPlanToFrames, framePlanRules, placeFrame, defineFrame, keepFrame } from './storyboard-frames.mjs';
+import { FRAME_CUT, cutAtFrames, endAtFrames, framePlanRules, placeFrame, defineFrame, keepFrame } from './storyboard-frames.mjs';
 import { rewriteInstructionRules, maskQuotedTiming } from './prompting.mjs';
 import { assertStoryboardPlanSourceTiming, assertStoryboardSourceTiming } from './storyboard-source-timing.mjs';
 import { normalizeStoryboardPlanSubjects, storyboardPictureSlots } from './storyboard-plan-repair.mjs';
+import { spokenSeconds } from './timeline.mjs';
 import { parseStoryboardPlanResponse, normalizeStoryboardPlanFormat } from './storyboard-format-repair.mjs';
 
 const MAX_OUTPUT = 80000;
@@ -106,21 +107,33 @@ function cutTime(value) {
 
 /**
  * Models round times. One that just misses a chunk join, a cut or the end of the
- * video belongs there, and is not a reason to throw a finished plan away. Times
- * the user wrote keep their exact value.
+ * video belongs there, and is not a reason to throw a finished plan away. Nor is
+ * a spoken line that runs across a join or cut: it is said whole, on the side
+ * with room for it. Times the user wrote keep their exact value.
  */
-function settleTimes(data, plan, fixedTimes) {
+function settleTimes(data, plan, fixedTimes, frameTimes) {
   if (!Array.isArray(data?.events) || !Array.isArray(data.cuts)) return data;
   const number = value => typeof value === 'number' && Number.isFinite(value), isFixed = value => fixedTimes.some(time => Math.abs(time - value) < 0.001);
   const joins = plan.chunks.slice(1).map(chunk => chunk.globalStart), near = (value, places, reach) => places.find(place => value !== place && Math.abs(value - place) <= reach);
   const settle = (value, places) => !number(value) || isFixed(value) ? value : value > plan.duration && value <= plan.duration + 0.5 ? plan.duration : near(value, places, 0.15) ?? value;
-  const cuts = data.cuts.map(cut => number(cut?.time) && cut.time < plan.duration ? { ...cut, time: settle(cut.time, joins) } : cut);
+  const cuts = data.cuts.map(cut => number(cut?.time) && cut.time < plan.duration && !frameTimes.includes(cut.time) ? { ...cut, time: settle(cut.time, joins) } : cut);
   const edges = [...joins, ...cuts.map(cut => cut?.time).filter(number)];
+  const marks = [...new Set([0, ...edges, plan.duration])].sort((a, b) => a - b), windows = marks.slice(1).map((end, i) => [marks[i], end]);
+  const sayWhole = (event, start, end) => {
+    const shared = ([from, to]) => Math.min(end, to) - Math.max(start, from), crossed = windows.filter(window => shared(window) > 0);
+    if (typeof event.dialogue?.words !== 'string' || !number(end) || crossed.length < 2 || isFixed(event.start) || isFixed(event.end)) return [start, end];
+    const need = spokenSeconds(`<d>${event.dialogue.words}</d>`), holds = ([from, to]) => to - from >= need;
+    const [from, to] = crossed.sort((a, b) => holds(b) - holds(a) || shared(b) - shared(a))[0], begins = Math.max(start, from), ends = Math.min(end, to);
+    if (ends - begins >= need) return [begins, ends];
+    return begins === from ? [begins, Math.min(to, Math.max(ends, begins + need))] : [Math.max(from, ends - need), ends];
+  };
   const events = data.events.map(event => {
     if (!number(event?.start)) return event;
     const start = settle(event.start, edges), end = number(event.end) ? settle(event.end, [...edges, plan.duration]) : event.end;
     // An action too short to survive the move is a moment.
-    return number(end) && number(event.end) && event.end > event.start && end <= start ? { ...event, start, end: isFixed(event.end) ? event.end : null } : { ...event, start, end };
+    if (number(end) && number(event.end) && event.end > event.start && end <= start) return { ...event, start, end: isFixed(event.end) ? event.end : null };
+    const [from, to] = sayWhole(event, start, end);
+    return { ...event, start: from, end: to };
   });
   return { ...data, cuts, events: events.map((event, order) => ({ event, order })).sort((a, b) => a.event?.start - b.event?.start || a.order - b.order).map(item => item.event) };
 }
@@ -135,8 +148,9 @@ export function prepareStoryboardGenerationPlan(source, raw) {
   record(data, ['shared_continuity', 'subjects', 'chunks', 'events', 'cuts'], 'response');
   const normalized = normalizeStoryboardPlanSubjects(data, storyboardPictureSlots(input));
   const fixedTimes = assertStoryboardSourceTiming(input).flatMap(cue => [cue.start, cue.end]);
-  normalized.plan = settleTimes(normalized.plan, jobPlan(input), fixedTimes);
-  if (input.frames) normalized.plan = fitPlanToFrames(normalized.plan, input, fixedTimes);
+  if (input.frames) normalized.plan = cutAtFrames(normalized.plan, input);
+  normalized.plan = settleTimes(normalized.plan, jobPlan(input), fixedTimes, (input.frames ?? []).map(frame => frame.start));
+  if (input.frames) normalized.plan = endAtFrames(normalized.plan, input, fixedTimes);
   return { input, data: normalized.plan, fixes: normalized.fixes, formatFixes: [...parsed.fixes, ...formatted.fixes] };
 }
 

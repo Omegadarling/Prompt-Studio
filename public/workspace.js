@@ -180,3 +180,16 @@ for (const button of paneButtons) button.addEventListener('click', () => showPan
 const syncPanes = () => paneButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.showPane === document.body.dataset.pane)));
 new MutationObserver(syncPanes).observe(document.body, { attributes: true, attributeFilter: ['data-pane'] });
 syncPanes();
+
+// ---- The state of the checks, always in view ----------------------------------
+
+const checks = $('validation-box'), chip = $('check-chip');
+function syncChip() {
+  const errors = checks.querySelectorAll('.validation-errors li').length, warnings = checks.querySelectorAll('.validation-warnings li').length, state = checks.dataset.state;
+  const pending = !errors && !warnings && state === 'warning';
+  chip.hidden = state === 'empty'; chip.dataset.state = pending ? '' : state;
+  chip.textContent = errors ? `! ${errors} ${errors === 1 ? 'issue' : 'issues'}` : warnings ? `${warnings} ${warnings === 1 ? 'warning' : 'warnings'}` : pending ? 'Checking soon' : '✓ Checked';
+}
+new MutationObserver(syncChip).observe(checks, { attributes: true, attributeFilter: ['data-state'], childList: true, subtree: true });
+chip.addEventListener('click', () => { checks.scrollIntoView({ block: 'center' }); $('validate-button').focus({ preventScroll: true }); });
+syncChip();

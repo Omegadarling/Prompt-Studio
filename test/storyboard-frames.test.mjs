@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scheduleFrames, normalizeFrames, storyboardPlan } from '../storyboard-plan.mjs';
-import { fitPlanToFrames, FRAME_CUT } from '../storyboard-frames.mjs';
+import { cutAtFrames, endAtFrames, FRAME_CUT } from '../storyboard-frames.mjs';
 import { normalizeJob, validateStoryboard, storyboardReport, buildStoryboardMessages, splitStoryboardText } from '../storyboard.mjs';
 import { buildMessages, validateOutput } from '../prompting.mjs';
 import { storyboardGenerationTransport, buildStoryboardGenerationMessages, compileStoryboardGeneration } from '../storyboard-generation.mjs';
@@ -72,7 +72,7 @@ test('in ComfyUI exact frames stay out of the script and out of the picture slot
   assert.equal(sketches.frameAssets, 3); assert.match(sketches.referenceNotes, /Picture 1 — storyboard sketch, for framing and placement only/);
   assert.throws(() => normalizeJob(story({ frameUse: 'layout', frames: Array(9).fill({}) })), /at most 9/);
   const last = normalizeJob(story({ frames: [{}, { start: 10 }, { start: storyboardPlan({ secondsPerChunk: 10, chunkCount: 2 }).duration }] }));
-  assert.match(storyboardReport(last), /Frame 2: placement “global time”, seconds 10\.00\.\nFrame 3: chunk 2, placement “chunk end”\./);
+  assert.match(storyboardReport(last), /Frame 2: placement “global time”, seconds 10\.13\.\nFrame 3: chunk 2, placement “chunk end”\./);
   assert.match(storyboardReport(normalizeJob(story({ frames: Array(10).fill({}) }))), /has 8 of these nodes\. Frames 9 and later guide only the text/);
   assert.match(storyboardReport(sketches), /global reference pictures 1 to 3/); assert.doesNotMatch(storyboardReport(normalizeJob(story({ frames: undefined }))), /Storyboard pictures/);
 });
@@ -103,6 +103,7 @@ test('references, sketches and a closing frame each get their own wording', () =
 test('a chunked storyboard follows the frames without naming them, and sketches are named in their chunk', () => {
   const data = plan({ events: [event(0.5, 3, 'Rook snores'), event(7, 9, 'Rook sits up'), event(13.5, 18, 'Rook walks away')], cuts: [] }, 2), input = normalizeJob(story()), text = compile(data, story());
   assert.deepEqual(validateStoryboard(text, input).errors, []); assert.doesNotMatch(text, /<Picture|storyboard/i);
+  assert.ok(!validateStoryboard(compile(data, story({ assets: [] })), normalizeJob(story({ assets: [] }))).warnings.some(warning => /No numbered source/.test(warning)), 'the frames are the pictures');
   assert.match(text, /\[Shot 2\] At 00:06\.400, The view changes to the next composition\./, 'the cut is made even when the plan forgot it');
   const sketch = story({ frameUse: 'layout' }), named = compile(data, sketch), { script } = splitStoryboardText(named), [first, second] = script.split('[chunk 2]');
   assert.deepEqual(validateStoryboard(named, normalizeJob(sketch)).errors, []);
@@ -112,14 +113,23 @@ test('a chunked storyboard follows the frames without naming them, and sketches 
 test('a plan is fitted to the frames instead of failing on them', () => {
   const input = normalizeJob(clip());
   const loose = plan({ cuts: [{ time: 4.2, subjects: ['rook'], description: 'A close-up of Rook' }, { time: 8, subjects: [], description: 'Another cut' }], events: [event(1, 5, 'Rook snores'), line(3.8, 5.5, 'Where am I?'), event(6, 9, 'Rook stands')] });
-  const fitted = fitPlanToFrames(loose, input);
-  assert.deepEqual(fitted.cuts, [{ time: 4, subjects: ['rook'], description: 'A close-up of Rook' }], 'cuts are where the user put them, and nowhere they asked to flow on');
-  assert.deepEqual(fitted.events.map(({ start, end }) => [start, end]), [[1, 4], [4, 5.5], [6, 9]], 'actions end at a cut and speech stays whole on its longer side');
-  assert.deepEqual(validateOutput(compile(loose, clip()), input).errors, []);
-  assert.deepEqual(fitPlanToFrames(plan({ cuts: [] }), input).cuts, [{ time: 4, subjects: [], description: FRAME_CUT }]); assert.match(compile(plan({ cuts: [] }), clip()), /begins from <Picture 2>\.\n/);
+  assert.deepEqual(cutAtFrames(loose, input).cuts, [{ time: 4, subjects: ['rook'], description: 'A close-up of Rook' }], 'cuts are where the user put them, and nowhere they asked to flow on');
+  const text = compile(loose, clip()); assert.deepEqual(validateOutput(text, input).errors, []);
+  assert.match(text, /From 1\.000 to 4\.000 seconds, <Subject 1>: Rook snores\./, 'an action ends at the cut'); assert.match(text, /From 4\.000 to 5\.500 seconds, [^\n]*Where am I\?/); assert.match(text, /From 6\.000 to 9\.000 seconds/, 'and runs through a frame in the same shot');
+  assert.deepEqual(cutAtFrames(plan({ cuts: [] }), input).cuts, [{ time: 4, subjects: [], description: FRAME_CUT }]); assert.match(compile(plan({ cuts: [] }), clip()), /begins from <Picture 2>\.\n/);
   const asked = clip({ prompt: 'Rook snores. From 3 to 5 seconds, a train passes.' });
   assert.throws(() => compile(plan({ events: [event(3, 5, 'A train passes')] }), asked), /crosses a chunk join or cut/, 'times the user wrote are never moved');
-  assert.equal(fitPlanToFrames(null, input), null); assert.deepEqual(fitPlanToFrames({ cuts: 'x', events: [] }, input), { cuts: 'x', events: [] });
+  assert.equal(cutAtFrames(null, input), null); assert.deepEqual(cutAtFrames({ cuts: 'x' }, input), { cuts: 'x' }); assert.deepEqual(endAtFrames({ events: 'x' }, input), { events: 'x' });
+});
+
+test('a spoken line that the model timed across a join is said whole on the side with room for it', () => {
+  const plain = extra => story({ frames: undefined, ...extra }), said = (events, input = plain()) => { const text = compile(plan({ events, cuts: [] }, 2), input); assert.deepEqual(validateStoryboard(text, normalizeJob(input)).errors, []); assert.equal(text.match(/<d>/g).length, 1); return parseTimeline(splitStoryboardText(text).script, { outputFormat: 'storyboard', storyboard: { secondsPerChunk: 10, chunkCount: 2 } }).tracks.flatMap(track => track.beats.map(beat => [beat.start, beat.end].map(time => Number((time + track.offset).toFixed(2))))); };
+  assert.deepEqual(said([line(7, 11, 'Where am I?')]), [[7, 10.13]]);
+  assert.deepEqual(said([line(9.5, 12.5, 'Where am I?')]), [[10.13, 12.5]]);
+  assert.deepEqual(said([line(9.6, 10.6, 'Where am I?')]), [[8.93, 10.13]], 'and gets the time its words need');
+  assert.deepEqual(said([event(1, 9, 'Rook sits'), line(9.8, 10.9, 'Where am I, and who are you?')]), [[1, 9], [10.13, 12.93]]);
+  assert.throws(() => said([line(9, 11, 'Where am I?')], plain({ prompt: 'From 9 to 11 seconds, Rook asks "Where am I?"' })), /spans a chunk join or camera cut/, 'a time the user wrote is a conflict for them to settle');
+  assert.deepEqual(starts([null, 10], 19.333, [10.125]), [0, 10.125], 'a frame typed right next to a join starts with the chunk');
 });
 
 test('the planner learns how the script and the descriptions fit together', () => {

@@ -63,31 +63,29 @@ export function keepFrame(frame, use, shot) {
     : 'fully_preserved - its composition, subjects and setting are matched where it appears.'}`;
 }
 
-const isSpeech = event => event?.dialogue !== null && typeof event?.dialogue === 'object';
-/**
- * Hold a plan to the frames: their cuts are where the user put them, and
- * nothing the model timed runs across one. Times the user wrote are never moved.
- */
-export function fitPlanToFrames(plan, input, fixedTimes = []) {
+/** Cuts are where the user put them, and nowhere that a frame was asked to flow on. */
+export function cutAtFrames(plan, input) {
   const frames = input.frames ?? [], duration = frames.at(-1)?.end;
-  if (!frames.length || !Array.isArray(plan?.cuts) || !Array.isArray(plan.events)) return plan;
-  const inside = frames.filter(frame => frame.start > 0 && frame.start < duration), near = (a, b) => Math.abs(a - b) <= 0.25;
-  // A cut where the user asked for none would break the shot they planned.
-  const spare = plan.cuts.filter(cut => !inside.some(frame => !frame.cut && near(cut?.time, frame.start)));
+  if (!frames.length || !Array.isArray(plan?.cuts)) return plan;
+  const inside = frames.filter(frame => frame.start > 0 && frame.start < duration), near = (cut, frame) => Math.abs(cut?.time - frame.start) <= 0.25;
+  const rest = plan.cuts.filter(cut => !inside.some(frame => !frame.cut && near(cut, frame)));
   const cuts = inside.filter(frame => frame.cut).map(frame => {
-    const match = spare.filter(cut => near(cut?.time, frame.start)).sort((a, b) => Math.abs(a.time - frame.start) - Math.abs(b.time - frame.start))[0];
-    for (const cut of spare.filter(item => near(item?.time, frame.start))) spare.splice(spare.indexOf(cut), 1);
+    const [match] = rest.filter(cut => near(cut, frame)).sort((a, b) => Math.abs(a.time - frame.start) - Math.abs(b.time - frame.start));
+    for (const cut of rest.filter(item => near(item, frame))) rest.splice(rest.indexOf(cut), 1);
     return { time: frame.start, subjects: match?.subjects ?? [], description: typeof match?.description === 'string' && match.description.trim() ? match.description : FRAME_CUT };
   });
-  const isFixed = time => fixedTimes.some(value => Math.abs(value - time) < 0.001);
-  const events = plan.events.map(event => {
-    if (typeof event?.start !== 'number' || typeof event.end !== 'number') return event;
-    const cut = cuts.find(item => item.time > event.start && item.time < event.end);
-    if (!cut || isFixed(event.start) || isFixed(event.end) || !isSpeech(event) && event.continuation) return event;
-    // Speech stays whole, on the side of the cut where most of it was.
-    return isSpeech(event) && event.end - cut.time > cut.time - event.start ? { ...event, start: cut.time } : { ...event, end: cut.time };
-  });
-  return { ...plan, cuts: [...spare, ...cuts].sort((a, b) => a?.time - b?.time), events: events.map((event, order) => ({ event, order })).sort((a, b) => a.event?.start - b.event?.start || a.order - b.order).map(item => item.event) };
+  return { ...plan, cuts: [...rest, ...cuts].sort((a, b) => a?.time - b?.time) };
+}
+
+/** An action belongs to the frame it started in, so it ends where the next one cuts in. */
+export function endAtFrames(plan, input, fixedTimes = []) {
+  const cuts = (input.frames ?? []).filter(frame => frame.cut).map(frame => frame.start), isFixed = time => fixedTimes.some(value => Math.abs(value - time) < 0.001);
+  if (!cuts.length || !Array.isArray(plan?.events)) return plan;
+  return { ...plan, events: plan.events.map(event => {
+    if (typeof event?.start !== 'number' || typeof event.end !== 'number' || event.dialogue || event.continuation || isFixed(event.start) || isFixed(event.end)) return event;
+    const cut = cuts.find(time => time > event.start && time < event.end);
+    return cut === undefined ? event : { ...event, end: cut };
+  }) };
 }
 
 /** What a finished script does with the frames, in words for the person reading it. */

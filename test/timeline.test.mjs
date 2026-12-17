@@ -406,7 +406,8 @@ test('random edits on random scripts never disturb anything but the times they w
         });
         if (!track.estimated && !settles) assert.equal(bare(result.text), bare(model.source), where);
       }
-      if (kind !== 'split' && kind !== 'length') assert.deepEqual(after.beats.map(item => item.text.toLowerCase()).sort(), track.beats.map(item => item.text.toLowerCase()).sort(), `${kind}\n${where}`);
+      // A shot too short to time has no actions until a moved cut gives it room.
+      if (kind !== 'split' && kind !== 'length' && after.editable === track.editable) assert.deepEqual(after.beats.map(item => item.text.toLowerCase()).sort(), track.beats.map(item => item.text.toLowerCase()).sort(), `${kind}\n${where}`);
       if (kind !== 'length' && kind !== 'cut' && !settles) {
         assert.equal(result.text.slice(0, track.sourceStart), model.source.slice(0, track.sourceStart), where);
         assert.equal(result.text.slice(result.text.length - (model.source.length - track.sourceEnd)), model.source.slice(track.sourceEnd), where);

@@ -155,9 +155,11 @@ test('voiceover explicitly receives closed-lips direction after its preserved wo
   assert.deepEqual(validateStoryboard(text, input()).errors, []);
 });
 
-test('speech spanning a chunk join is rejected rather than repeated or truncated', () => {
+test('speech spanning a chunk join is said once on its longer side, unless the user set its time', () => {
   const data = fixture(); data.events[1].dialogue = dialogue();
-  assert.throws(() => compile(data), /Dialogue at 13\.918–20\.1 seconds spans a chunk join or camera cut.*no words were repeated or truncated/s);
+  const text = compile(data); assert.deepEqual(validateStoryboard(text, input()).errors, []);
+  assert.equal(text.match(/\[English\] Ready\./g).length, compile(fixture()).match(/\[English\] Ready\./g).length + 1, 'never repeated or truncated');
+  assert.throws(() => compile(data, input({ prompt: 'From 13.918 to 20.1 seconds, Rook says "Ready." No music.' })), /Dialogue at 13\.918–20\.1 seconds spans a chunk join or camera cut.*no words were repeated or truncated/s);
 });
 
 test('typed camera cuts create consecutive local shots and split ongoing visual action', () => {
@@ -180,9 +182,10 @@ test('an explicit cut exactly at the join becomes the next chunk opening without
   assert.deepEqual(validateStoryboard(text, input()).errors, []);
 });
 
-test('speech crossing a requested cut also requires deliberate timed segments', () => {
+test('speech crossing a cut is said whole on one side of it', () => {
   const data = fixture(); data.cuts = [{ time: 20.5, subjects: ['rook'], description: 'The camera cuts closer.' }];
-  assert.throws(() => compile(data), /Dialogue.*spans a chunk join or camera cut/);
+  const text = compile(data); assert.deepEqual(validateStoryboard(text, input()).errors, []);
+  assert.equal(text.match(/<d>/g).length, compile(fixture()).match(/<d>/g).length);
 });
 
 test('an explicit global source point may be fulfilled by a typed cut', () => {

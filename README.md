@@ -1,62 +1,74 @@
-# Prompt Studio — 1.30.0
+# Prompt Studio — 2.0.0
 
-**Workspace preferences** has separate sounds for script completion, errors, and Fix with AI. Preview any cue and raise the shared sound volume up to 400%.
+Prompt Studio turns a video idea into a prompt that follows the video model maker's own guide. It writes for **MiniMax H3**, for **ComfyUI's H3 Storyboard Director**, and shows the same script in the layouts of **HappyWan**, **PixVerse V7** and **Seedance 2.5**. It writes and checks prompts. It does not generate video or run ComfyUI.
 
-**Timeline** edits the timing of every part of a script again. Each timed action has **Start**, **End** and **Duration** fields and can be dragged. A shot whose actions overlap, such as a line spoken during an action, used to be shown read-only; it now gets a bar for each action, and applying a change rewrites only the numbers you changed. Ordinary wording such as "one hand" or "three steps" no longer locks a shot. See *Adjust timing in Timeline view* below.
+## The window
 
-**Fix issues with AI** now knows how to fix what it reports. Every format issue is sent to the model together with a concrete built-in instruction (for example, exactly what a summary must start with, or where `[Shot 1]` goes), so you no longer need to write that guidance yourself. In a storyboard, a wrong or unrecognized task label at the start of a summary is corrected automatically, without a model request.
+The brief is on the left, the result on the right. Each side scrolls on its own, so **Generate** and **Copy** are always in reach. Drag the divider to change the split. On a narrow screen, switch between **Brief** and **Result** at the top.
 
-**Fix issues with AI** also no longer fails as a whole when a long storyboard is too much for one reply. It now repairs a long storyboard **one part at a time**, keeps every part that passes the checks, and tells you which parts it left as they were and why. With Ollama or LM Studio a fix shares one 30-minute window across its requests, and the status line shows the part being fixed. Replies from chat-style cloud models are also read more forgivingly: bold or heading-style field names, labels such as "Chunk 2:" or "Non-diegetic music:", code fences and surrounding commentary no longer make a fix fail. When a reply still cannot be applied, the status now says **which check stood in the way**, and the model is asked once more with that reason. See *Fix issues with AI* below.
+1. **Describe your video.** Choose the video model, the length, what you start from (words, frames, a storyboard or references) and the writing style. Sections you don't need stay closed and say what is in them.
+2. **Generate.** A step list shows what is happening. Local models get up to 30 minutes.
+3. **Adjust and copy.** Edit the text, retime it in the timeline, or pick another model above the result.
 
-Full script generation with Ollama or LM Studio now requests up to **32,768 reply tokens**, up from 12,288. Ollama also receives a 65,536-token context window to leave room for both the prompt and the longer answer. LM Studio's loaded context remains controlled by its server. The 30-minute generation timeout is separate. Length-limit errors now show the requested allowance and the generated token count when reported. Expansion, compact correction patches, explicitly requested repairs, media analysis and cloud limits retain their prior allowances.
+Projects, settings and help open as dialogs from the top bar. **Ctrl+K** finds any action by name, and **?** lists the shortcuts:
 
-Storyboard generation automatically fixes common formatting errors as well as subject/reference errors. It cleans up JSON wrappers and trailing commas, numbers returned as text, retention labels, language brackets, optional fields and event ordering. Missing descriptions or continuation text can receive **one focused correction request** using the selected model, combined with any unresolved subject/reference assignments. Existing scene wording, dialogue and timestamps stay fixed. Progress shows the repair and the result includes a review reminder. This shares the existing time budget and may add one model call, including with a selected cloud provider. Incomplete replies, conflicting timing and unsafe corrections still preserve your previous result. Verbatim uses its separate compiler and is unchanged.
+| Keys | Action |
+| --- | --- |
+| Ctrl+Enter | Generate |
+| Ctrl+K | Find an action |
+| Ctrl+S, Ctrl+O, Alt+N | Save, open or start a project |
+| Alt+1, Alt+2, Alt+B | Script, timeline, brief |
+| Alt+C | Copy the result |
 
-Local script generation with **Ollama or LM Studio now has up to 30 minutes**, including model loading, optional Fluff expansion and automatic correction. The browser waits for that full budget plus a short delivery margin. Creative cloud storyboards allow five minutes overall to accommodate a formatting correction; cloud calls retain their two-minute per-call limit. Media analysis keeps its existing limit. A separately requested AI fix with Ollama or LM Studio shares the same 30-minute window across all of its requests; a cloud fix allows ten minutes overall with the two-minute per-call limit.
+Nothing you write is lost by accident. Every generation, AI fix, timing change and hand edit is a version you can return to with **Undo**, **Redo** and **Versions**. Unsaved work is kept in the browser and comes back when you reopen the tab.
 
-Generation now shows a live step list beneath the Generate button: preparing, optional scene expansion, model writing or storyboard planning, formatting, validation, and any automatic correction. Completed steps stay visible with elapsed times. Long model calls show that the app is waiting for a response; the list follows actual processing stages without estimating a completion percentage. Failed requests keep your source and previous result.
+The script is checked by itself a moment after every change. The status beside the word count shows the outcome and jumps to the details. **Errors** break the model's format. **Warnings** are worth a look. **Review reminders** are general and never mean that something is wrong.
 
-**Verbatim — split and time only** preserves the wording and order of **What happens in your video?**, while adding the full H3 fields and timed chunk structure. Script-change instructions are inactive in this mode and remain saved for later. The model plans the structure; the application copies the scene text from your source. Estimated times guide the video model and are not a guarantee of performance timing.
+## Change the timing
 
-Use plain scene prose for Verbatim. Existing H3 tags and timing that cannot fit a chunk without changing your words produce an explanation and leave the previous result in place. Storyboard Director uses a separate local clock for each chunk, so original global timestamps needed in later chunks require Faithful mode to convert them. Verbatim results keep AI rewriting and timeline rearrangement disabled; edit your brief and generate again to preserve its wording.
+Choose **Timeline** above the result. Every shot or storyboard chunk shows its actions as bars on the clock of the whole video.
 
-Format checks distinguish detected errors and warnings from general **Review reminders**. Reminders appear once in a collapsed section and do not mean your script needs fixing. A result with only reminders passes the structural checks; reminders alone never trigger an AI repair request.
+- Drag a bar to move an action, or either end to change when it starts or stops. Hold Ctrl for hundredths of a second.
+- Select an action to type its start, end or length. Arrow keys move the selected bar or edge by 0.1 s, with Shift by 1 s and with Ctrl by 0.01 s.
+- **When I move an action** decides what happens around it: the actions touching it follow, everything after it shifts, or nothing else moves.
+- **Cut at** moves the cut between two shots. **Clip length** changes the length of the clip, and can stretch the actions to fit.
+- **Space evenly** spreads a shot's actions out, **Split** gives each sentence of an action its own time, and **Earlier** or **Later** changes the order.
 
-Click a section heading to collapse or reopen it: projects, workspace preferences, video settings, scene brief, script changes, voices, references, shared continuity, script/timeline, and the storyboard report. Your text and selections stay intact. Open/closed choices are remembered in this browser, separately from saved projects. Sections reopen when an invalid field or a new result needs attention. AI connection and Fine-tune the rewrite also remember their open/closed state.
+Changes go straight into the script and **Ctrl+Z** takes them back. Only the numbers that change are rewritten. Your wording, dialogue and references stay as they are. Actions without a time show dashed estimates, and they are written into the script with the first change you make. An action timed outside its shot is marked **needs new times**. The timeline also says when a spoken line has too little time to be said naturally. None of this uses the AI.
 
-Use **Summarize video** below **What happens in your video?** to turn a short clip into an editable chronological brief. Clips can be up to two minutes, with no fixed source-file size limit; the selected Ollama vision model analyzes six sampled frames without audio. An empty brief fills automatically. Existing text gets a preview before replacement. Suggested character names appear under **Character voices**; choose **Add suggested characters**, then select their voices. Review the result, since brief actions between samples can be missed.
+A Verbatim result keeps your own wording and order, so its timeline stays closed.
 
-Turn a video brief into an editable MiniMax H3 prompt, or a script for ComfyUI's H3 Storyboard Director. Prompt Studio follows MiniMax's official writing guides and checks the resulting structure. It formats prompts; it does not generate video or run ComfyUI.
+## Start from a storyboard
 
-## Adjust timing in Timeline view
+Choose **A storyboard: pictures in order** under **Start from**.
 
-After generating or pasting a script, choose **Timeline** above the output. Each shot is listed with its timed actions; storyboard shots stay inside their original chunks. Select an action and type its **Start** and **End** (or **Duration**) in seconds, or drag it. Tab moves to the next field. The total shot and clip length stays fixed.
+1. **Tell the whole story** in the main box: characters, look, sound, anything that is true throughout.
+2. **Add your pictures**, all at once if you like. They line up by file name (`shot_2` before `shot_10`). Drag them to reorder.
+3. **Say what happens in each one**, from that picture until the next. Where this differs from the whole story, the picture's own text wins. It can stay empty. With an Ollama vision model, empty texts are drafted from the pictures.
+4. **Set times where they matter.** Pictures are spaced evenly until you type a start. Each can **cut** or continue in the **same shot**.
+5. Say whether they are **finished frames**, which the video matches exactly, or **sketches**, which only guide the framing so that their drawing style stays out of the video.
 
-A shot is shown in one of two ways:
+The writing model plans only the action between the pictures. The app places the pictures, makes the cuts and writes the reference labels itself, so their times are always the ones you set. The pictures appear above the timeline. Character or style references can be added as well, and they are numbered after the storyboard.
 
-- **Blocks that share time**, when its actions follow one another. The blocks fill the shot. Changing a start or an end moves the edge shared with the neighboring block, so one part gets more time and the other less. Drag a block, or use Move earlier and Move later, to change the order.
-- **A bar for each action**, when actions overlap (a line spoken during an action, two things at once), are written out of time order, or carry a time outside the shot. Every action has its own start and end. Drag the bar to move it, or drag an edge to change where it starts or ends; a dragged time lands on a tenth of a second, and exact values can be typed. Other actions do not move, and the script keeps its wording and order: only the numbers you changed are rewritten.
+In a ComfyUI storyboard the pictures line up with the chunks by default. Finished frames are not named in that script. Give each one its own **H3 Storyboard Image** node, switch it on, set placement to **global time** and enter the seconds listed with the result. The installed workflow has eight of these nodes. Sketches go into the global reference slots instead, nine pictures in all.
 
-Choose **Time each action separately** above a shot of blocks to switch it to bars, for example to leave a pause between two actions or to let them overlap. **Back to blocks that share time** switches back. Switching resets that shot's unapplied changes; changes to other shots are kept.
+Already have pictures under References? **Use the pictures as a storyboard** moves them over.
 
-An action timed outside its shot, or ending before it starts, is marked **needs new times**. Select it and set times inside the shot to correct it.
+## Write it for another video model
 
-Timeline edits are staged. Choose **Apply & return to script** to write the new cue times, and any new order, into the output, or **Discard & return to script** to keep the original. Choosing Script with pending edits asks you to apply or discard first. Applying runs the normal format check without an AI request. Save the project after applying to keep the result.
+Pick **HappyWan**, **PixVerse V7** or **Seedance 2.5** above the result. The app rewrites the layout of your script by that maker's guide: shot and time notation, reference tags such as `@Image1`, how speech and sound are marked, and what to leave out. The actions and every spoken word stay yours, and no AI request is made.
 
-This is a simple script timing editor. It leaves composition text, reference definitions, dialogue wording, sound fields, shared continuity, and source input in place. Blocks cannot move between shots or storyboard chunks. Untimed prose may be split into parts with clearly marked estimated timings; just opening the timeline changes nothing. A shot is read-only, with its full text shown, only when there is nothing safe to retime: no `[Shot 1]` heading, shot cuts that do not form a valid order, unclosed dialogue or quotes, a single untimed sentence, or untimed prose that words its own times ("after two seconds"). Fix those in Script view. Review continuity after retiming or rearranging actions.
-Fresh browser workspaces start in **ComfyUI Storyboard Director**. Use **Output format** to switch to an ordinary H3 prompt. Saved projects reopen in their saved format.
+| Model | Clip length | What the app takes care of |
+| --- | --- | --- |
+| HappyWan | 2–45 s | Overview, overall setup, then timed shots. Sounds in `{ }`, speech in quotes. |
+| PixVerse V7 | 3–60 s | Concept, references, subjects, timed beats, sound, then exclusions. |
+| Seedance 2.5 | 4–30 s | Who each image is, a short summary, whole-second beats, then what holds throughout. |
 
-Drag the divider between the brief and output to give either side more room. The split is remembered in this browser. Focus the divider to use Left/Right arrow keys; press Enter or double-click to restore equal widths. Small screens keep the stacked layout.
+A longer video is split into clips at a cut or a pause, each with its own text to copy. Notes say which length to set and in which order to upload references. Warnings name limits the script goes over. The text follows your script until you edit it by hand. Then your version is kept, with **Follow the script again** to go back. Choosing the model under **Video model** before you generate opens its version straight away.
 
-## Notification sounds
+## Sounds
 
-Open **Workspace preferences** above the two columns. Choose **Chime**, **Bell**, **Soft pop**, **Arcade**, **Glass taps**, **Fanfare**, **Double beep**, **Resolve**, or **None** for each event. Each **Preview** uses the shared **Sound volume** setting. At 100% the original sounds have their previous level. Raise the slider to 400% for more volume, or set it to 0% to mute all three.
-
-- **Completion sound** plays when a script is ready for review or timeline edits are applied.
-- **Error sound** plays when a generation or AI fix request fails.
-- **Fix with AI finished** plays when a fix returns a result, including when it leaves the draft as written.
-
-The choices and volume are saved in this browser. If you had a completion sound enabled before 1.30.0, the upgrade keeps it and assigns Double beep to errors and Resolve to finished fixes. A fresh browser starts with sounds off. The cues are generated locally.
+Under **Settings** choose a cue for a finished script, a finished AI fix and a failure, with one shared volume of up to 400%. They are off in a fresh browser and generated locally.
 
 ## Fix issues with AI
 
@@ -78,7 +90,7 @@ npm start
 
 Open **http://127.0.0.1:17943**. There are no npm dependencies to install.
 
-Open **AI connection** and choose your provider:
+Open **Settings** and choose the AI that writes your prompts:
 
 - **LM Studio:** on the model-hosting computer, start LM Studio’s API server and enable **Serve on Local Network**. In Prompt Studio choose LM Studio, enter that node’s displayed address (for example `http://lm-node.local:1234`), click **Refresh models**, choose a model, and **Save connection**. Addresses ending in `/v1` are also accepted. If that node requires authentication, paste its API token in the optional token field. Saved tokens belong to their node address; blank keeps the token saved for that same address. Refresh only reads the model list. It may include downloaded models that LM Studio will load on the first generation when Just-In-Time loading is enabled. Media descriptions and video summaries still require Ollama. [LM Studio LAN setup](https://lmstudio.ai/docs/developer/core/server/serve-on-network), [model-list behavior](https://lmstudio.ai/docs/developer/openai-compat/models).
 - **Ollama:** enter `http://127.0.0.1:11434` for Ollama on the same computer as Prompt Studio, or your own LAN endpoint such as `http://ollama.local:11434`. Choose an installed model from the Model dropdown, then Save connection. Use Refresh models after changing the address or installing another model; no model name is required to load the list. The manual-entry option remains available. An image-capable model is needed to describe pictures or sampled video frames. The initial model default is `qwen3.5:latest`; the app does not install it for you.
@@ -95,39 +107,40 @@ Saved API keys are separate from scenes and project exports. The desktop default
 
 ## Save and reuse a project
 
-Enter a **Project name** in **Your projects**, then choose **Save project**. It keeps your brief, rewrite instructions, scene settings, reference cards and original files, character voices, and editable output in this browser. Unfinished fields and references hidden by the current mode are kept too.
+Click the project name in the top bar to open **Projects**. Name your project and choose **Save** (Ctrl+S). It keeps your brief, settings, storyboard, reference cards and original files, character voices, the result, and any wording you edited for another video model in this browser. Unfinished fields and references hidden by the current starting point are kept too.
 
-The scrollable **Saved projects** list shows every project saved in this browser at this site address, with names, dates, and a total count. **Refresh** reloads the list; it also refreshes when you return to the tab. Choose a scene and click **Open project** to continue. **Save project** updates that saved scene; **Save a copy** creates a separate variation you can rename. Opening over unsaved changes asks before replacing your workspace. Reopening makes no AI request and leaves your AI connection unchanged. Use **Check format** to recheck restored output.
+The scrollable **Saved projects** list shows every project saved in this browser at this site address, with names, dates, and a total count. **Refresh** reloads the list; it also refreshes when you return to the tab. Double-click a project, or choose it and click **Open**. **Save** updates it; **Save a copy** creates a separate variation you can rename. Opening over unsaved changes asks before replacing your workspace. Reopening makes no AI request and leaves your AI connection unchanged. Use **Check format** to recheck restored output.
 
 **Duplicate** copies the selected saved version into a separate entry with a copy name, including its reference files and output; it leaves your open workspace unchanged. To copy your latest unsaved edits instead, use **Save a copy**. **Delete** asks you to confirm the selected project before removing it from the library. An open draft stays available to save again, and exported backups are unaffected.
 
-**Export file** downloads a `.promptstudio.json` backup including reference media. **Import file** opens that backup on another device or browser; choose **Save project** to add it to that browser's library. Project files support up to 128 MiB, including embedded media. Original per-file media limits still apply.
+**Export to a file** downloads a `.promptstudio.json` backup including reference media. **Import a file** opens that backup on another device or browser; choose **Save** to add it to that browser's library. Project files support up to 128 MiB, including embedded media. Original per-file media limits still apply.
 
-Saved projects belong to this browser profile and site address. They do not automatically sync between devices, and clearing browser data removes them. Export copies you want to keep independently. Saving is explicit; unsaved edits are not automatically restored after closing the page.
+Saved projects belong to this browser profile and site address. They do not automatically sync between devices, and clearing browser data removes them. Export copies you want to keep independently. Work you have not saved is kept as a draft for 30 days: the same tab reopens it, and a new one offers it under **Result**.
 
 ## Format a prompt
 
-1. Paste a brief or source script, or drop a `.txt` or `.md` file into the input. Optionally describe your changes in **How should this script change?** below it.
-2. Keep **H3 prompt** as the output format, choose the generation mode, and enter the intended duration.
-3. In a reference mode, add asset cards manually, add files to draft descriptions, or choose **Suggest assets from brief** for clearly labeled guesses. Edit descriptions and arrange cards to match your H3 reference order.
-4. Optionally add **Character voices**, match each name to your brief, and choose a preset. Choose event timing and any creative, sound, music, or exact-text options.
-5. Format, review the checks and wording, then copy or download the result. The output remains editable; rechecking does not request another model generation.
+1. Write or paste your brief, or drop a `.txt` or `.md` file on it. Pictures, video and audio dropped there become references.
+2. Choose the video model, the length, what you start from and a writing style.
+3. With references, attach files or add cards without one, and say what to take from each. With Ollama, descriptions can be drafted from the files, and **Suggest from brief** adds clearly labeled guesses. Their order is the order to upload them in.
+4. Open **Direction**, **Voices** or **Sound, timing and exact wording** for anything more.
+5. Generate, read the result, then copy it or save it as text.
 
-| H3 mode | Reference cards |
+| Start from | Pictures and references |
 | --- | --- |
-| Text to video | No active references. Existing cards remain available when switching back. |
-| First frame | One Picture describing the opening frame. |
-| First + last frame | Two Pictures: Picture 1 opens; Picture 2 ends. |
-| Last frame | One Picture describing the final frame. |
-| Full reference | One or more Picture, Audio, or Video cards, each describing its role and exclusions. |
+| Words only | No active references. Existing cards remain available when switching back. |
+| A first frame | One Picture describing the opening frame. |
+| A first and a last frame | Two Pictures: Picture 1 opens; Picture 2 ends. |
+| A last frame | One Picture describing the final frame. |
+| A storyboard | Pictures in order, each with its time and text. See [Start from a storyboard](#start-from-a-storyboard). |
+| References | One or more Picture, Audio, or Video cards, each describing its role and exclusions. |
 
 **Cued timing** (the default) asks for explicit seconds for every distinct action, reaction, spoken line, camera change and synchronized sound. If you omit timing, the formatter estimates a complete schedule, using cues such as `From 0.000 to 2.000 seconds, ...` or `At 2.000 seconds, ...`. Sequential actions get separate cues. If you time only some events, those stay fixed and the remaining times are estimated around them. Static appearance and setting descriptions do not need timestamps. **Natural timing** avoids adding estimated cues to ordinary H3 prompts; supplied timing still matters. A time cue is not a camera cut. Review and edit estimates—text cues do not guarantee that a generated video performs an action at an exact frame.
 
-Use **Exact text** for dialogue or on-screen wording that must appear verbatim, one item per line. This field remains protected even when you request creative revisions; remove a line from Exact text if you want it rewritten. Presence checks cannot establish correct speaker ownership or full creative fidelity.
+Use **Wording to keep exactly** for dialogue or on-screen wording that must appear verbatim, one item per line. This field remains protected even when you request creative revisions; remove a line from Exact text if you want it rewritten. Presence checks cannot establish correct speaker ownership or full creative fidelity.
 
 ### Tell the formatter what to change
 
-Use **How should this script change?** for a separate editing prompt, such as: “Make the action more suspenseful, replace the final wave with a bow, and keep the camera locked.” Then choose **Format for H3** or **Build storyboard script** as usual. The original script stays unchanged in the input; your requested changes apply to the generated version.
+Use **Direction** for a separate editing prompt, such as: “Make the action more suspenseful, replace the final wave with a bow, and keep the camera locked.” Then generate as usual. The original script stays unchanged in the input; your requested changes apply to the generated version.
 
 Only specifically requested changes override the source script. Other details stay faithful, even with custom instructions. Selected duration, output format, timing and sound controls, reference roles, chosen voices, and Exact text remain binding. Change those controls or reference notes when you want different settings. Leave the field empty for the usual faithful formatting behavior.
 
@@ -135,7 +148,7 @@ Instructions support up to 6,000 characters and work with ordinary H3 prompts, S
 
 ### Fluff up a simple idea
 
-Choose **Fluff up · lots of descriptive detail** in **Creative freedom**, directly below the brief, then format as usual. This expands a simple idea with concrete composition, lighting, color, texture, atmosphere, movement detail and camera wording while keeping its central idea and explicit constraints. Existing dialogue, reference facts, subject count, action order, timing, camera restrictions and ending take priority. It does not authorize new plot events, characters, dialogue, cuts or music.
+Choose **Fluffed up, lots of detail** as the writing style, then generate as usual. This expands a simple idea with concrete composition, lighting, color, texture, atmosphere, movement detail and camera wording while keeping its central idea and explicit constraints. Existing dialogue, reference facts, subject count, action order, timing, camera restrictions and ending take priority. It does not authorize new plot events, characters, dialogue, cuts or music.
 
 Fluff up uses **two AI passes with the selected provider**: a focused descriptive expansion, followed by H3 formatting. It may take longer and uses more tokens than Faithful or Enrich the visual detail. With a cloud provider, both passes incur normal provider charges. Changing the option itself makes no request. The original brief stays unchanged in the input. If you also provide rewrite instructions, both stages follow those edits while preserving the rest of the source; failed expansion or formatting preserves the previous output.
 
@@ -143,7 +156,7 @@ A short idea targets roughly 180–300 words of main scene description, or 100�
 
 ### Character voices
 
-Click **Add character**, enter the character's name as used in your brief, and choose a named voice from **Adult female** or **Adult male**. Each group contains 15 presets covering different registers, textures, pacing, accents, and delivery styles. A preset fills in an editable speaking description; choosing another preset replaces that description. Remove a character's row to stop applying its voice. Voice rows and edits stay in the page when switching generation modes.
+Under **Voices**, click **Add a character** and enter the character's name as used in your brief. Then choose a named voice from **Adult female** or **Adult male**. Each group contains 15 presets covering different registers, textures, pacing, accents, and delivery styles. A preset fills in an editable speaking description; choosing another preset replaces that description. Remove a character's row to stop applying its voice. Voice rows and edits stay in the page when switching generation modes.
 
 The character keeps their own name; the preset name is just a menu label. The formatter places voice directions with speaker identity in the main narrative, outside `<d>` dialogue tags. The app also inserts a missing selected direction when the generated text clearly identifies that vocal source; ambiguous or absent names remain flagged for review. This does not repair unrelated model formatting errors. In Storyboard Director mode, each applicable chunk receives its own direction and speaker IDs must stay consistent across chunks. Check the resulting voice ownership and any conflicting reference-audio direction before generating video.
 
@@ -165,9 +178,9 @@ App input limits are 16,000 characters for the brief, 6,000 for exact text, and 
 
 ## ComfyUI Storyboard Director export
 
-Select **ComfyUI Storyboard Director** for the workflow **MiniMax H3 Storyboard Long Reference to Video – Turbo 4-Step v1.0.0**. This export targets the H3 Storyboard Director 1.0.0 script contract. The complete third-party workflow is not bundled, installed, or executed by this project.
+Choose **MiniMax H3 storyboard (ComfyUI)** as the video model for the workflow **MiniMax H3 Storyboard Long Reference to Video – Turbo 4-Step v1.0.0**. This export targets the H3 Storyboard Director 1.0.0 script contract. The complete third-party workflow is not bundled, installed, or executed by this project.
 
-Storyboard output uses full-reference prompts and accepts up to **nine global Picture references**. Audio and Video references need separate ComfyUI connections outside this preset. Match card order to the workflow's global reference image slots. **Storyboard Image anchors are separate**: a global appearance reference is not automatically a first or last frame.
+Storyboard output uses full-reference prompts and accepts up to **nine global Picture references**. Audio and Video references need separate ComfyUI connections outside this preset. Match card order to the workflow's global reference image slots. **Storyboard Image anchors are separate**: a global appearance reference is not automatically a first or last frame. Use [a storyboard](#start-from-a-storyboard) to plan those.
 
 The defaults are **10 seconds per chunk** and **4 chunks**. Choose more than zero and up to 15 seconds per chunk, and 1–8 chunks. The workflow quantizes each chunk's frame count at **24 fps** and trims **22 overlap frames** from every chunk after the first. At the defaults, each sampled chunk has 243 frames and the assembled result has 906 frames: **37.75 seconds**, not 40. The report beside the output gives the calculated duration and chunk ranges for your selected settings.
 
@@ -180,16 +193,16 @@ Write times in your brief using the **whole video's clock**. Fresh storyboard ge
 
 Continuing visual ranges are split at chunk joins and actual camera cuts without restarting their onset. Untimed events receive estimated timing for review. A chunk boundary does not itself request a camera cut. Two nominal 15-second chunks deliver **29.25 seconds**, so an explicit event ending at 30 seconds requires another chunk or revised timing. The app reports that conflict before generation instead of shortening the event. Recognized numeric source cues remain protected; when intentionally changing one in editing instructions, identify both its old and new times. Dialogue spanning a join needs separately timed exact-word segments; it is never mechanically duplicated or cut in half.
 
-Timeline shows overlapping cues, such as a line spoken during an action, as separate bars that can each be retimed, and flags a cue with invalid timing for correction. A shot with a missing heading, invalid cuts or unclosed dialogue shows read-only cards with the original cues and full action text; fix the listed issue or generate again to make it editable. Opening Timeline, no-op Apply and Discard preserve the script. Actions omitted by the model cannot be recovered by the editor, so continue reviewing story coverage and meaning.
+The timeline shows every chunk on the clock of the whole video and converts changes back to the chunk's own clock. A chunk whose text cannot be read as timed actions is shown as text, with the reason.
 
 To use the result:
 
 1. Copy **shared_continuity** into the matching input of **H3 Storyboard Director · Isolated Prompts & Timeline**. If the output is empty, leave that node input empty.
 2. Copy **script** into the node's **script** input. Do not prepend the shared text or a `[shared]` section; the node adds shared continuity to each isolated chunk itself.
 3. Set the node's **seconds_per_chunk** and **chunk_count** to the values used in Prompt Studio.
-4. Connect images in matching global reference order, and configure any separate Storyboard Image anchors in ComfyUI.
+4. Connect images in matching global reference order. Give storyboard pictures their own **H3 Storyboard Image** nodes with the times listed under the result.
 
-The timing report stays outside both copied outputs. Editing either box invalidates the previous check; **Check format** checks them together. Both outputs survive failed generation and mode changes. Event times inside each chunk are local to its sampled clip, accounting for discarded overlap. Check pose, camera, dialogue, and action continuity across joins before generating video.
+The timing report stays outside both copied outputs. Editing either box checks both again. Both outputs survive failed generation and mode changes. Event times inside each chunk are local to its sampled clip, accounting for discarded overlap. Check pose, camera, dialogue, and action continuity across joins before generating video.
 
 ## Optional audio transcription
 
@@ -204,7 +217,7 @@ The browser prepares audio, so the browser workflow does not require FFmpeg on t
 
 ## Connection, privacy, and hosting
 
-Ollama receives requests directly at the selected local or LAN endpoint, without a cloud API charge. OpenAI, Anthropic, and OpenRouter receive rewrite requests only when explicitly selected. Automatic media analysis remains Ollama-only. Save project and Save a copy persist your scene and references locally in this browser using IndexedDB. Exported project files contain those same details and original media. Project saves exclude credentials and AI connection settings; server settings contain only non-secret references to separately saved keys. OpenAI Responses requests set store:false. The selected provider has its own processing and retention behavior.
+Ollama receives requests directly at the selected local or LAN endpoint, without a cloud API charge. OpenAI, Anthropic, and OpenRouter receive rewrite requests only when explicitly selected. Automatic media analysis remains Ollama-only. Save and Save a copy persist your scene and references locally in this browser using IndexedDB. Exported project files contain those same details and original media. Project saves exclude credentials and AI connection settings; server settings contain only non-secret references to separately saved keys. OpenAI Responses requests set store:false. The selected provider has its own processing and retention behavior.
 
 Ollama requests explicitly disable thinking. A complete draft with structural errors may receive **one** format correction from the same local model within a shared 30-minute generation deadline. The app keeps the first complete draft if correction fails or does not reduce errors without introducing new ones. A storyboard field or subject/reference correction consumes that follow-up allowance, so it cannot trigger another correction call. Failed, incomplete, or length-limited initial generations are not automatically retried. Cloud providers can receive the same focused storyboard field/subject patch within their existing budget. The UI preserves your draft and previous result when a request fails.
 
@@ -239,6 +252,8 @@ npm start
 Open `http://promptstudio.local:17943`. This example does not create DNS records or enable firewall access. The server checks Host and Origin and is intended for loopback or trusted private networks; it does not provide public-user authentication. Keep credentials and deployment-specific settings outside version control. Saved connection settings override environment defaults; restart after changing environment configuration.
 
 ## Official guides and provenance
+
+The layouts for the other models follow each maker's guide, read on 2026-12-16: [HappyWan](https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide), [PixVerse V7](https://pixverse.ai/en/blog/pixverse-v7-prompt-guide) and [Seedance 2.5](https://docs.byteplus.com/en/docs/modelark/seedance-2-5-prompt-guide).
 
 The formatter is grounded in MiniMax's [base and keyframe prompt guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md) and [full-reference prompt guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md), retrieved **October 22, 2026**, at revision `42ed227ee7df40d41602854ae760620d6eb651fe`. [`guides/sources.json`](guides/sources.json) records pinned source URLs and SHA-256 hashes.
 
@@ -298,6 +313,16 @@ A storyboard job uses the same structured Picture cards as the UI:
   ],
   "music": "none"
 }
+```
+
+To plan around storyboard pictures, add `frames` to a full-reference or storyboard job. `start` is optional, and `frameUse` is `"exact"` (default) or `"layout"` for sketches:
+
+```json
+"frames": [
+  { "description": "The robot sleeps beside the door." },
+  { "start": 4, "cut": true, "description": "Close-up: its eye opens." },
+  { "description": "It stands up and looks outside." }
+]
 ```
 
 Run `node cli.mjs storyboard-job.json storyboard-script.txt`. Storyboard mode forces full reference and derives duration from its chunk settings. For compatibility, the CLI still exports one combined script containing `[shared]`; paste this combined CLI file into `script` and leave the node's `shared_continuity` empty. The browser provides the separate inputs described above. The rewrite API retains combined `text` and additionally returns `storyboardInputs: { shared_continuity, script }`; the validation API accepts that same pair for storyboard requests.

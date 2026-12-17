@@ -370,7 +370,7 @@ function checkReferences(fields, input, errors, warnings, reviewNotes) {
   const detailWords = (fields.detailed_description ?? '').trim().split(/\s+/).filter(Boolean).length;
   if (!taskTypes.includes('video editing') && (detailWords < 350 || detailWords > 500)) warnings.push(`Full-reference guidance recommends about 350–500 words in detailed_description; this version has ${detailWords}. Preserve the brief and usable timing before adding length.`);
   reviewNotes.push('Reference identity, role boundaries, source ownership, and retention fidelity need a human check against the actual assets; this app only receives your descriptions.');
-  if (!availableSources.size) warnings.push('No numbered source assets were provided. Verify that the Subject definitions map clearly to your real assets.');
+  if (!availableSources.size && !input.frames) warnings.push('No numbered source assets were provided. Verify that the Subject definitions map clearly to your real assets.');
 }
 
 /** Check mechanical guide compliance. Passing does not prove semantic or model fidelity. */

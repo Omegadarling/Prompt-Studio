@@ -56,7 +56,8 @@ const tidy = value => String(Number(value.toFixed(2)));
 export function scheduleFrames(frames, duration, joins = []) {
   if (!frames.length) return [];
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Set the length of the video first.');
-  const fixed = frames.map((frame, i) => frame.start ?? (i === 0 ? 0 : null)), starts = fixed.slice(), known = [];
+  // "10" means the chunk join at 10.125.
+  const fixed = frames.map((frame, i) => frame.start === null || frame.start === undefined ? i === 0 ? 0 : null : joins.find(join => Math.abs(join - frame.start) <= 0.15) ?? frame.start), starts = fixed.slice(), known = [];
   for (const [i, start] of fixed.entries()) {
     if (start === null) continue;
     if (!Number.isFinite(start) || start < 0) throw new Error(`Frame ${i + 1} needs a start time of 0 seconds or later.`);

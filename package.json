@@ -1,6 +1,6 @@
 {
   "name": "prompt-studio",
-  "version": "1.30.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Local guide-grounded MiniMax H3 prompt rewriting app",

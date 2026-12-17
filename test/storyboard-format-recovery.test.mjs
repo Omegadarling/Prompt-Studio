@@ -129,8 +129,10 @@ test('unsafe timing and incomplete initial content do not trigger the new field 
     if (failure === 'reversed') data.events[0].end = 1;
     if (failure === 'crossing_speech') data.events[0].end = 12;
     if (failure === 'missing_chunk') data.chunks.pop();
+    // Only a time that the user wrote makes a crossing line a conflict.
+    const asked = failure === 'crossing_speech' ? { ...job, prompt: `${job.prompt} From ${data.events[0].start} to 12 seconds, she speaks.` } : job;
     let calls = 0;
-    await assert.rejects(rewrite(job, { async complete() {
+    await assert.rejects(rewrite(asked, { async complete() {
       calls++; return failure === 'unfinished' ? reply('{') : { ...reply(data), ...(failure === 'truncated' ? { truncated: true } : {}) };
     } }));
     assert.equal(calls, 1, failure);

@@ -72,10 +72,10 @@ export function createFrameList({ document, elements: els, maxText = 6000, onSta
       proposal.append(node('p', '', frame.proposal), button('text-button', 'Use this text', `Use the suggested text for ${name}`, () => onSuggestion(frame.id, true)), button('text-button', 'Keep mine', `Keep your own text for ${name}`, () => onSuggestion(frame.id, false)));
       body.append(proposal);
     }
-    const aside = button('text-button frame-aside', 'Use as a reference instead', `Use ${name} as a reference instead of a storyboard frame`, () => onReference(frame.id));
+    const side = node('div', 'frame-side'), aside = button('text-button frame-aside', 'Move to references', `Use ${name} as a reference instead of a storyboard frame`, () => onReference(frame.id));
     aside.disabled = busy;
-    body.append(aside);
-    row.append(grip, picture, body);
+    side.append(picture, aside);
+    row.append(grip, side, body);
     return { id: frame.id, row, controls };
   }
 
