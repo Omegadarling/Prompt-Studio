@@ -104,6 +104,27 @@ function cutTime(value) {
   return `${String(Math.floor(ms / 60000)).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`;
 }
 
+/**
+ * Models round times. One that just misses a chunk join, a cut or the end of the
+ * video belongs there, and is not a reason to throw a finished plan away. Times
+ * the user wrote keep their exact value.
+ */
+function settleTimes(data, plan, fixedTimes) {
+  if (!Array.isArray(data?.events) || !Array.isArray(data.cuts)) return data;
+  const number = value => typeof value === 'number' && Number.isFinite(value), isFixed = value => fixedTimes.some(time => Math.abs(time - value) < 0.001);
+  const joins = plan.chunks.slice(1).map(chunk => chunk.globalStart), near = (value, places, reach) => places.find(place => value !== place && Math.abs(value - place) <= reach);
+  const settle = (value, places) => !number(value) || isFixed(value) ? value : value > plan.duration && value <= plan.duration + 0.5 ? plan.duration : near(value, places, 0.15) ?? value;
+  const cuts = data.cuts.map(cut => number(cut?.time) && cut.time < plan.duration ? { ...cut, time: settle(cut.time, joins) } : cut);
+  const edges = [...joins, ...cuts.map(cut => cut?.time).filter(number)];
+  const events = data.events.map(event => {
+    if (!number(event?.start)) return event;
+    const start = settle(event.start, edges), end = number(event.end) ? settle(event.end, [...edges, plan.duration]) : event.end;
+    // An action too short to survive the move is a moment.
+    return number(end) && number(event.end) && event.end > event.start && end <= start ? { ...event, start, end: isFixed(event.end) ? event.end : null } : { ...event, start, end };
+  });
+  return { ...data, cuts, events: events.map((event, order) => ({ event, order })).sort((a, b) => a.event?.start - b.event?.start || a.order - b.order).map(item => item.event) };
+}
+
 export function prepareStoryboardGenerationPlan(source, raw) {
   const input = normalizeJob(raw);
   if (typeof source !== 'string' || source.length > 160000) fail('The response is missing or too long; use fewer chunks or a shorter brief.');
@@ -113,7 +134,9 @@ export function prepareStoryboardGenerationPlan(source, raw) {
   const data = formatted.plan;
   record(data, ['shared_continuity', 'subjects', 'chunks', 'events', 'cuts'], 'response');
   const normalized = normalizeStoryboardPlanSubjects(data, storyboardPictureSlots(input));
-  if (input.frames) normalized.plan = fitPlanToFrames(normalized.plan, input, assertStoryboardSourceTiming(input).flatMap(cue => [cue.start, cue.end]));
+  const fixedTimes = assertStoryboardSourceTiming(input).flatMap(cue => [cue.start, cue.end]);
+  normalized.plan = settleTimes(normalized.plan, jobPlan(input), fixedTimes);
+  if (input.frames) normalized.plan = fitPlanToFrames(normalized.plan, input, fixedTimes);
   return { input, data: normalized.plan, fixes: normalized.fixes, formatFixes: [...parsed.fixes, ...formatted.fixes] };
 }
 

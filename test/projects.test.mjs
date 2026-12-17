@@ -7,13 +7,13 @@ function fixture() {
     type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '1.7.0', name: 'Fern scene',
     fields: {
       rewriteInstructions: '  Add a slow camera push-in.\nKeep the ending.  ',
-      prompt: '  A robot waters a fern.\nThen it smiles.  ', mode: 't2v', duration: '', outputFormat: 'h3', targetModel: 'pixverse', timing: 'natural',
+      prompt: '  A robot waters a fern.\nThen it smiles.  ', mode: 't2v', duration: '', outputFormat: 'h3', frameUse: 'layout', targetModel: 'pixverse', timing: 'natural',
       secondsPerChunk: '9.125', chunkCount: '', creativity: 'fluff', audio: 'silent', music: 'none',
       exactText: 'Ready.\n Keep spaces. ', assetNewType: 'video',
     },
     previousH3Mode: 'l2v',
     assets: [
-      { id: 'asset-9', type: 'picture', description: '  Opening pose.\nKeep the fern. ' },
+      { id: 'asset-9', type: 'picture', description: '  Opening pose.\nKeep the fern. ', frame: { start: '2.5', cut: true } },
       { id: 'asset-12', type: 'video', description: '' },
     ],
     characterVoices: [
@@ -26,6 +26,7 @@ function fixture() {
       output: '[chunk 1]\n  Edited script.\n', sharedContinuity: '  Keep shared wording.\n',
       outputFormat: 'storyboard', mode: 'reference', storyboardSettings: { secondsPerChunk: 9.125, chunkCount: 6 },
       report: '  Original report.\n', formats: { model: 'seedance', edits: [{ model: 'happywan', texts: [' My own wording.\n', ''] }] },
+      frames: [{ id: 'asset-9', start: 0, cut: false, description: 'Opening.' }, { id: 'asset-30', start: 4.125, cut: true, description: '' }], frameUse: 'exact',
     },
     media: [{
       assetId: 'asset-9', name: 'Fern picture.png', mimeType: 'image/png', lastModified: 12345,
@@ -212,6 +213,15 @@ test('legacy project files default missing rewrite instructions without changing
   assert.equal(restored.fields.rewriteInstructions, '');
   const { rewriteInstructions, ...legacyFields } = restored.fields;
   assert.deepEqual(legacyFields, oldProject.fields);
+});
+
+test('storyboard frames are checked, and projects without them still open', () => {
+  const old = fixture(); delete old.fields.frameUse; delete old.assets[0].frame; delete old.result.frames; delete old.result.frameUse;
+  const restored = parseProject(JSON.stringify(old)); assert.equal(restored.fields.frameUse, 'exact'); assert.equal(restored.result.frames, null); assert.equal('frame' in restored.assets[0], false);
+  const frames = fixture(); frames.fields.mode = 'frames'; frames.previousH3Mode = 'frames'; assert.equal(validateProject(frames).fields.mode, 'frames');
+  const bad = change => { const raw = fixture(); change(raw); assert.throws(() => validateProject(raw), /storyboard/i); };
+  bad(raw => { raw.assets[1].frame = { start: '', cut: false }; }); bad(raw => { raw.assets[0].frame.start = 'soon'; }); bad(raw => { raw.assets[0].frame.cut = 'yes'; }); bad(raw => { raw.assets[0].frame = null; });
+  bad(raw => { raw.fields.frameUse = 'trace'; }); bad(raw => { raw.result.frames[1].start = 0; }); bad(raw => { raw.result.frames[0].id = '<b>'; }); bad(raw => { raw.result.frames = 'x'; });
 });
 
 test('projects from before the other video models open as what they were', () => {

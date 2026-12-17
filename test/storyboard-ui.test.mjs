@@ -1057,7 +1057,7 @@ test('format switches preserve all drafts and restore the previous H3 mode witho
   const id = addPicture(ui, 'Seated robot final frame.');
   ui.set('output-format', 'storyboard');
   assert.equal(ui.get('mode').value, 'reference');
-  assert.equal(ui.get('mode').disabled, true);
+  assert.equal(ui.get('mode').disabled, false, 'References and storyboard pictures are both open');
   assert.equal(ui.get('timing').disabled, true);
   assert.equal(ui.get('timing-field').hidden, true);
   assert.match(ui.get('timing-help').textContent, /whole video’s clock/);

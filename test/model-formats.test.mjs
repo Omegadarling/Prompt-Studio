@@ -183,3 +183,57 @@ test('whatever the script, nothing of H3 leaks through, no time is lost and ever
     }
   }
 });
+
+const framed = `subject_definitions:
+<Subject 1> is Rook. A small red robot. Reference sources: <Picture 4>.
+<Picture 1> is the first frame of [Shot 1].
+<Picture 2> is the first frame of [Shot 2].
+<Picture 3> is a keyframe of [Shot 2], reached at 8.000 seconds.
+
+summary:
+[keyframe completion + reference generation] Rook wakes up alone.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - same design.
+<Picture 1> (appears in [Shot 1]): fully_preserved - matched.
+<Picture 2> (appears in [Shot 2]): fully_preserved - matched.
+<Picture 3> (appears in [Shot 2]): fully_preserved - matched.
+
+detailed_description:
+Quiet stop-motion look.
+[Shot 1] The shot begins from <Picture 1>. <Subject 1>: Rook lies on a bench.
+From 0.500 to 3.500 seconds, <Subject 1>: Rook snores softly.
+[Shot 2] At 00:04.000, the camera cuts to a shot that begins from <Picture 2>. <Subject 1>: A close-up of Rook.
+From 4.000 to 6.000 seconds, <Subject 1>: Rook sits up.
+At 8.000 seconds, the shot's keyframe corresponds to <Picture 3>.
+From 8.500 to 11.000 seconds, <Subject 1>: Rook walks away.
+
+overall_soundscape:
+Distant hum.
+
+non_diegetic_music:
+N/A`;
+const pictures = count => Array.from({ length: count }, () => ({ type: 'picture', description: '' }));
+
+test('storyboard frames are introduced once and shown at their own times in every model', () => {
+  for (const id of ['happywan', 'pixverse', 'seedance']) {
+    const { parts: [{ text }], warnings } = formatForModel(id, framed, { outputFormat: 'h3', duration: 12, assets: pictures(4) }), at = number => id === 'pixverse' ? `@image${number}` : `@Image${number}`;
+    assert.ok(text.includes(`${at(1)}, ${at(2)} and ${at(3)} are storyboard frames, in order. The video shows each one exactly where it is named below.`), id);
+    assert.ok(text.includes(`The shot begins from ${at(1)}. Rook lies on a bench.`), id); assert.ok(text.includes(`The camera cuts to a shot that begins from ${at(2)}. A close-up of Rook.`), id);
+    assert.match(text, new RegExp(`8(?:s-9s|–8\\.5 ?s): The shot passes through ${at(3)}\\.`), id); assert.doesNotMatch(text, /keyframe|\[Shot|<Picture|Rook: Rook/, id); assert.deepEqual(warnings, [], id);
+  }
+  const sketch = formatForModel('happywan', framed.replace(/^(<Picture (\d)>) is .*$/gm, (_, label, n) => `${label} is a storyboard reference for [Shot ${n === '1' ? 1 : 2}], defining its framing.`), { outputFormat: 'h3', duration: 12, assets: pictures(4) });
+  assert.match(sketch.parts[0].text, /@Image1, @Image2 and @Image3 are storyboard frames, in order\. Follow their framing and subject placement, not their drawing style\./);
+  const told = formatForModel('seedance', framed.replace('<Picture 1> is the first frame of [Shot 1].', '<Picture 1> is the first frame of [Shot 1], showing Rook asleep.'), { outputFormat: 'h3', duration: 12, assets: pictures(4) });
+  assert.match(told.parts[0].text, /@Image1 is the first frame of shot 1, showing Rook asleep\./);
+});
+
+test('frames that ComfyUI wires up separately come first for the other models, and references move along', () => {
+  const body = framed.split('\n').filter(line => !/^<Picture \d>|keyframe corresponds/.test(line)).join('\n').replace('<Picture 4>', '<Picture 1>').replace('[keyframe completion + reference generation]', '[reference generation]')
+    .replace('The shot begins from <Picture 1>. ', '').replace('the camera cuts to a shot that begins from <Picture 2>. <Subject 1>: A close-up of Rook.', 'The view changes to the next composition.');
+  const options = { outputFormat: 'storyboard', storyboard: { secondsPerChunk: 10, chunkCount: 1 }, shared: '', assets: pictures(5), frames: [{ start: 0 }, { start: 4, cut: true }, { start: 7 }, { start: 10.125 }] };
+  const { parts: [{ text }], warnings } = formatForModel('seedance', `[chunk 1]\n${body.replace('From 8.500 to 11.000', 'From 8.500 to 9.500')}`, options);
+  assert.match(text, /@Image5 is Rook, a small red robot/); assert.match(text, /@Image1, @Image2, @Image3 and @Image4 are storyboard frames/);
+  assert.match(text, /The shot begins from @Image1\. Rook lies on a bench\./); assert.match(text, /The shot begins from @Image2\./); assert.match(text, /7s-9s: The shot passes through @Image3\./); assert.match(text, /[Tt]he shot ends on @Image4\./);
+  assert.doesNotMatch(text, /next composition/); assert.deepEqual(warnings, []);
+});

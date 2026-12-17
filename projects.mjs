@@ -4,7 +4,9 @@ import { VOICE_PRESETS, MAX_CHARACTER_VOICES, MAX_CHARACTER_NAME_LENGTH, MAX_VOI
 export const PROJECT_FILE_TYPE = 'prompt-studio-project';
 export const PROJECT_SCHEMA_VERSION = 1;
 export const MAX_PROJECT_BYTES = 128 * 1024 * 1024;
-const MODES = ['t2v', 'i2v', 'fl2v', 'l2v', 'reference'];
+// Frames is full-reference mode with a storyboard of pictures.
+const MODES = ['t2v', 'i2v', 'fl2v', 'l2v', 'reference', 'frames'];
+const FRAME_USES = ['exact', 'layout'];
 const FORMATS = ['h3', 'storyboard'];
 // What a brief is written for. Storyboard is H3 through ComfyUI's Storyboard Director.
 const TARGETS = ['h3', 'storyboard', 'happywan', 'pixverse', 'seedance'];
@@ -51,6 +53,24 @@ function savedDuration(value) {
 function assetDescription(raw, label) {
   record(raw, label);
   return { type: choice(raw.type, ASSET_TYPES, label + ' type'), description: text(raw.description, MAX_ASSET_DESCRIPTION_LENGTH, label + ' description') };
+}
+// A picture's place in the storyboard. Its start is a draft, empty while it is spaced evenly.
+function storyboardFrame(raw, type) {
+  record(raw, 'storyboard frame');
+  if (type !== 'picture') throw new Error('The project has a storyboard frame that is not a picture.');
+  return { start: numericDraft(raw.start, 'storyboard frame time'), cut: boolean(raw.cut, 'storyboard frame cut') };
+}
+// The frames a saved result was made with, at the times they had then.
+function resultFrames(raw) {
+  if (raw === undefined || raw === null) return null;
+  let last = -1;
+  return list(raw, MAX_ASSETS, 'saved storyboard frames').map(item => {
+    record(item, 'saved storyboard frame');
+    if (typeof item.start !== 'number' || !Number.isFinite(item.start) || item.start <= last || item.start > 600) throw new Error('The project has invalid saved storyboard times.');
+    last = item.start;
+    if (typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(item.id)) throw new Error('The project has an invalid saved storyboard picture.');
+    return { id: item.id, start: item.start, cut: boolean(item.cut, 'saved storyboard cut'), description: text(item.description, MAX_ASSET_DESCRIPTION_LENGTH, 'saved storyboard description') };
+  });
 }
 function storyboardSettings(raw) {
   if (raw === null) return null;
@@ -112,6 +132,7 @@ export function validateProject(raw) {
   const assetIds = new Set();
   const assets = list(raw.assets, MAX_ASSETS, 'reference cards').map(item => ({
     ...assetDescription(item, 'reference card'), id: identifier(item.id, assetIds, 'reference card identifiers'),
+    ...(item.frame === undefined ? {} : { frame: storyboardFrame(item.frame, item.type) }),
   }));
   const voiceIds = new Set();
   const mediaIds = new Set();
@@ -122,6 +143,7 @@ export function validateProject(raw) {
       rewriteInstructions: fields.rewriteInstructions === undefined ? '' : text(fields.rewriteInstructions, 6000, 'rewrite instructions'),
       prompt: text(fields.prompt, 16000, 'brief'), mode: choice(fields.mode, MODES, 'generation mode'),
       duration: numericDraft(fields.duration, 'duration'), outputFormat: choice(fields.outputFormat, FORMATS, 'output format'),
+      frameUse: fields.frameUse === undefined ? 'exact' : choice(fields.frameUse, FRAME_USES, 'storyboard picture use'),
       targetModel: fields.targetModel === undefined ? fields.outputFormat : choice(fields.targetModel, TARGETS, 'video model'),
       timing: choice(fields.timing, ['cued', 'natural'], 'event timing'),
       secondsPerChunk: numericDraft(fields.secondsPerChunk, 'chunk duration'), chunkCount: numericDraft(fields.chunkCount, 'chunk count'),
@@ -150,6 +172,7 @@ export function validateProject(raw) {
       creativity: choice(result.creativity ?? null, [null, 'literal', 'faithful', 'enrich', 'fluff'], 'saved creative freedom'),
       storyboardSettings: storyboardSettings(result.storyboardSettings), report: text(result.report, 100000, 'storyboard report'),
       formats: outputFormats(result.formats),
+      frames: resultFrames(result.frames), frameUse: choice(result.frameUse ?? 'exact', FRAME_USES, 'saved storyboard picture use'),
     },
     media: list(raw.media, MAX_ASSETS, 'attached media').map(item => mediaEntry(item, assets, mediaIds)),
     suggestions: {

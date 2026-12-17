@@ -47,6 +47,8 @@ function fieldsOf(text) {
   return Object.fromEntries(heads.map((head, i) => [head[1], text.slice(head.index + head[0].length, heads[i + 1]?.index ?? text.length).trim()]));
 }
 
+// A storyboard frame, as the script defines it. The narrative says when it is on screen.
+const FRAME = /^<Picture \d+> is (?:the (?:first|last) frame of \[Shot \d+\]\.$|a keyframe of \[Shot \d+\], reached at|a (storyboard reference) for \[Shot \d+\])/;
 const LEAVE_OUT = String.raw`(?:please\s+)?(?:exclude|ignore|omit|do not (?:use|include|copy)|without using)\s+`;
 // "<Subject 1> is Rook. A small red robot…", "<Subject 1> Mira: A small…" and
 // "<Subject 1> is the courier robot identity from <Picture 1>; exclude…" all
@@ -81,7 +83,8 @@ function readChunk(text) {
   const shot = narrative.search(/\[Shot \d+\]/);
   return {
     subjects: entries.filter(entry => entry.type === 'Subject').map(entry => readSubject(entry.text, entry.number)),
-    sources: entries.filter(entry => entry.type !== 'Subject').map(entry => ({ label: `${entry.type} ${entry.number}`, text: flat(entry.text.replace(/^<\w+ \d+>\s*(?:is|are)?\s*/, '')) })),
+    sources: entries.filter(entry => entry.type !== 'Subject' && !FRAME.test(entry.text.trim())).map(entry => ({ label: `${entry.type} ${entry.number}`, text: flat(entry.text.replace(/^<\w+ \d+>\s*(?:is|are)?\s*/, '').replace(/\[Shot (\d+)\]/g, 'shot $1')) })),
+    frames: entries.filter(entry => FRAME.test(entry.text.trim())).map(entry => ({ label: `${entry.type} ${entry.number}`, sketch: Boolean(entry.text.trim().match(FRAME)[1]) })),
     keep: Object.fromEntries([...(fields.retention_analysis ?? '').matchAll(/<Subject (\d+)>[^\n]*?:\s*(fully_preserved|partially_preserved|attribute_transfer|weak_reference)/g)].map(match => [`Subject ${match[1]}`, match[2]])),
     style: splitSentences(shot > 0 ? narrative.slice(0, shot) : '').map(flat).filter(text => !/^The visual style follows the supplied description\.?$/i.test(text)),
     summary: flat((fields.summary ?? '').replace(/^\[[^\]]*\]\s*/, '')).replace(/\bthe target video\b/gi, value => value[0] === 'T' ? 'The video' : 'the video'),
@@ -136,13 +139,25 @@ function readScene(script, options) {
   const last = [...preamble.matchAll(/Picture (\d+)>? \(from[^)]*\) aligns with the ([\d.]+)-second mark/g)].find(match => Number(match[2]) > 0);
   const layer = key => chunks.every(chunk => chunk[key] === chunks[0][key]) ? [{ text: chunks[0][key] }] : chunks.map((chunk, i) => ({ text: chunk[key], chunk: i }));
   return {
-    duration: model.duration, storyboard, shots, subjects: [...subjects.values()], sources: [...sources.values()], style: unique(chunks.flatMap(chunk => chunk.style)).join(' '),
+    duration: model.duration, storyboard, shots, frames: chunks.flatMap(chunk => chunk.frames), subjects: [...subjects.values()], sources: [...sources.values()], style: unique(chunks.flatMap(chunk => chunk.style)).join(' '),
     summaries: chunks.map((chunk, i) => ({ text: chunk.summary, chunk: i })).filter(item => item.text), sound: layer('sound'), music: layer('music'),
     shared: flat(options.shared ?? script.match(/^\[shared\][ \t]*\r?\n([\s\S]*?)(?=^\[chunk \d+\])/m)?.[1]),
     firstFrame: first ? `Picture ${first[1] ?? first[2]}` : '', lastFrame: last ? `Picture ${last[1]}` : '',
     starts: storyboard ? model.tracks.filter(track => !track.cut).map(track => track.start + track.offset) : [0],
     misplaced: model.tracks.some(track => track.beats.some(beat => !beat.valid)), estimated: model.tracks.some(track => track.estimated),
   };
+}
+
+// ComfyUI wires exact frames up on their own, so that script does not name them.
+// Every other model gets them as its first pictures, each at its own time.
+function nameFrames(scene, frames) {
+  for (const [i, frame] of frames.entries()) {
+    const label = `Picture ${i + 1}`, shot = scene.shots.findLast(item => frame.start >= item.start - 0.05) ?? scene.shots[0], closing = frame.start >= scene.duration - 0.05;
+    scene.frames.push({ label, sketch: false });
+    if (!closing && frame.start <= shot.start + 0.05) shot.opening = { text: `The shot begins from <${label}>. ${shot.opening?.text ?? ''}`.trim(), rest: shot.opening?.rest ?? [] };
+    else shot.beats.push({ start: Math.min(frame.start, scene.duration), end: Math.min(frame.start, scene.duration), point: true, estimated: false, rest: [], frame: true, text: `The shot ${closing ? 'ends on' : 'passes through'} <${label}>.` });
+  }
+  for (const shot of scene.shots) shot.beats.sort((a, b) => a.start - b.start || Boolean(b.frame) - Boolean(a.frame));
 }
 
 // ---- Plain wording for a model ---------------------------------------------
@@ -155,9 +170,9 @@ function plainWriter(id, scene) {
   const named = new Map(scene.subjects.map(subject => [subject.label, subject])), name = number => named.get(`Subject ${number}`)?.name ?? `Subject ${number}`;
   const voiced = scene.subjects.some(subject => subject.voice), alone = new Set(scene.subjects.map(subject => subject.name.toLowerCase()));
   return text => {
-    let value = trimLabels(String(text ?? ''));
+    let value = trimLabels(String(text ?? '')).replace(/\b(the shot)['’]s keyframe corresponds to\b/gi, '$1 passes through');
     // "<Subject 1>, <Subject 2>: They climb" names the people; say who they are.
-    value = value.replace(/^\s*((?:<Subject \d+>\s*(?:\(S\d+\)\s*)?(?:,\s*|and\s+)?)+):\s*((?:They|She|He|It)\b)?/, (_, tags, pronoun) => pronoun ? list(unique([...tags.matchAll(/<Subject (\d+)>/g)].map(match => name(match[1])))) : '');
+    value = value.replace(/(^\s*|[.!?]\s+)((?:<Subject \d+>\s*(?:\(S\d+\)\s*)?(?:,\s*|and\s+)?)+):\s*((?:They|She|He|It)\b)?/g, (_, before, tags, pronoun) => before + (pronoun ? list(unique([...tags.matchAll(/<Subject (\d+)>/g)].map(match => name(match[1])))) : ''));
     value = value.replace(/\b(the|an?)\s+<Subject (\d+)>/gi, (whole, article, number) => /^(?:the|an?)\s/i.test(name(number)) ? `<Subject ${number}>` : whole);
     for (const [key, subject] of named) value = value.replace(new RegExp(`<${key}>(\\s*\\((?:S\\d+(?:,\\s*)?)+\\))?,?\\s+${escaped(subject.name)}(?![\\p{L}\\p{N}])`, 'gu'), (_, speaker) => subject.name + (speaker ?? ''));
     value = value.replace(/<Subject (\d+)>/g, (_, number) => name(number)).replace(/<(Picture|Video|Audio) (\d+)>/g, (_, type, number) => tag(id, `${type} ${number}`));
@@ -213,6 +228,9 @@ const TIMES = {
   seedance: { range: (a, b) => `${digits(a)}s-${digits(b)}s:`, inside: a => `At the ${digits(a)}-second mark,`, inline: (a, b) => b > a ? `from ${digits(a)} to ${digits(b)} seconds` : `at the ${digits(a)}-second mark` },
 };
 
+// A frame is held until something happens, rather than followed by a pause.
+const isFrame = beat => /^the shot\b[^.]*<Picture \d+>\.?$/i.test(beat.text?.trim() ?? '');
+
 // These models read a clip as back-to-back ranges. Actions that follow one
 // another each get a range; one that happens during another is told inside that
 // range with its own time; a real pause becomes a range where the shot holds.
@@ -230,14 +248,14 @@ function laidOut(shot, step) {
   for (const beat of beats.filter(item => !under.includes(item))) {
     const current = segments.at(-1), busy = beat.point ? beat.start : beat.end;
     if (current && (beat.start < current.busy - step / 2 || end - beat.start < least || beat.start - current.start < least)) { current.items.push(beat); current.busy = Math.max(current.busy, busy); current.end = Math.max(current.end, lasts(beat)); continue; }
-    const at = beat.lead ? beat.leadStart : beat.start, from = current ? Math.min(current.end, at) : start;
+    const at = beat.lead ? beat.leadStart : beat.start, from = current ? current.items.length && current.items.every(isFrame) ? at : Math.min(current.end, at) : start;
     if (at - from >= pause) { if (current) current.end = from; segments.push({ start: from, end: at, items: [] }); }
     else if (current) current.end = at;
     segments.push({ start: segments.length ? at : start, end: lasts(beat), busy, items: [beat] });
   }
   for (const [i, segment] of [...segments].entries()) {
     if (segments[i + 1]) segment.end = segments[i + 1].start;
-    else if (end - segment.end >= pause && segment.items.length) segments.push({ start: segment.end, end, items: [] });
+    else if (end - segment.end >= pause && segment.items.length && !segment.items.every(isFrame)) segments.push({ start: segment.end, end, items: [] });
     else segment.end = end;
   }
   return { ...shot, start, end, under, segments: segments.filter(segment => segment.end > segment.start || segment.items.length) };
@@ -299,6 +317,8 @@ function writeClip(id, scene, window) {
     return sentence(named);
   }).filter(Boolean).join(' ');
   const frames = [scene.firstFrame && window.first ? `Open on ${tag(id, scene.firstFrame)} as the exact first frame.` : '', scene.lastFrame && window.last ? `End on ${tag(id, scene.lastFrame)} as the exact last frame.` : ''].filter(Boolean);
+  const told = cut.flatMap(shot => [shot.opening, ...shot.beats, ...shot.beats.map(beat => beat.lead)]).map(part => part?.text ?? '').join(' '), shown = scene.frames.filter(frame => told.includes(`<${frame.label}>`));
+  if (shown.length) frames.push(`${list(shown.map(frame => tag(id, frame.label)))} ${shown.length > 1 ? 'are storyboard frames, in order' : 'is a storyboard frame'}. ${shown[0].sketch ? `Follow ${shown.length > 1 ? 'their' : 'its'} framing and subject placement, not ${shown.length > 1 ? 'their' : 'its'} drawing style.` : `The video shows ${shown.length > 1 ? 'each one' : 'it'} exactly where it is named below.`}`);
   const sources = scene.sources.filter(source => ![scene.firstFrame, scene.lastFrame].includes(source.label)).map(source => `${tag(id, source.label)} is ${closed(plain(source.text))}`);
   const voice = subject => subject.voice ? `Voice: ${closed(subject.voice)}` : '';
   const join = parts => parts.filter(Boolean).join(' '), lines = [];
@@ -361,7 +381,8 @@ function clipsOf(scene, model) {
 /**
  * Write a script for another video model.
  * options: the timeline's { outputFormat, duration, storyboard }, plus the
- * storyboard's { shared } text and the scene's reference { assets }.
+ * storyboard's { shared } text, the scene's reference { assets }, and the
+ * { frames } of a ComfyUI storyboard, whose script does not name them.
  * Returns { model, parts: [{ text, start, end, seconds }], notes, warnings }.
  */
 export function formatForModel(id, script, options = {}) {
@@ -369,8 +390,11 @@ export function formatForModel(id, script, options = {}) {
   if (!model) throw new Error('Choose one of the listed video models.');
   if (typeof script !== 'string' || !script.trim()) throw new Error('Generate or paste a script first.');
   if (id === 'h3') return { model, parts: [{ text: script, start: 0, end: options.duration ?? 0, seconds: options.duration ?? 0 }], notes: [], warnings: [] };
+  const apart = options.frames ?? [];
+  if (apart.length) script = script.replace(/<Picture (\d+)>/g, (_, number) => `<Picture ${Number(number) + apart.length}>`).replaceAll('The view changes to the next composition.', '');
   const scene = readScene(script, options);
   if (!scene.shots.length) throw new Error('The main description is missing from this script, so there is nothing to write for another model.');
+  if (apart.length) nameFrames(scene, apart);
   const dialogue = [...script.matchAll(/<d>\s*(?:\[([^\]\n]{1,50})\])?/g)], narration = script.replace(/<d>[\s\S]*?<\/d>/g, '');
   scene.languages = [...new Set(dialogue.map(match => match[1]?.trim() ?? ''))];
   scene.captions = /\b(?:subtitles?|captions?)\b/i.test(narration.replace(/\b(?:no|without|avoid|omit)\s+(?:any\s+)?(?:\w+,?\s+(?:or\s+|and\s+)?){0,3}?(?:subtitles?|captions?)\b/gi, ''));
@@ -385,7 +409,7 @@ export function formatForModel(id, script, options = {}) {
   const counts = { picture: 0, video: 0, audio: 0 }, assets = (options.assets ?? []).map(asset => `${{ picture: 'Picture', video: 'Video', audio: 'Audio' }[asset.type]} ${++counts[asset.type]}`);
   if (assets.length) notes.push(`Upload your references in this order: ${assets.map(asset => tag(id, asset)).join(', ')}.`);
   for (const [type, limit] of Object.entries(model.references)) if (counts[type] > limit) warnings.push(`${model.name} takes up to ${limit} ${{ picture: 'images', video: 'videos', audio: 'audio clips' }[type]}, and this scene has ${counts[type]}.`);
-  const unused = assets.filter(asset => !new RegExp(`\\b${asset}(?!\\d)`).test(script));
+  const unused = assets.filter(asset => !scene.frames.some(frame => frame.label === asset) && !new RegExp(`\\b${asset}(?!\\d)`).test(script));
   if (unused.length) warnings.push(`The script never mentions ${list(unused)}, so this prompt does not use ${unused.length > 1 ? 'them' : 'it'}.`);
   for (const [i, part] of parts.entries()) if (model.characters && part.text.length > model.characters) warnings.push(`${parts.length > 1 ? `Clip ${i + 1}` : 'This prompt'} is ${part.text.length.toLocaleString('en-US')} characters, and ${model.name} reads only the first ${model.characters.toLocaleString('en-US')}.`);
   const rushed = scene.shots.flatMap(shot => shot.beats).filter(beat => !beat.point && !beat.estimated && spokenSeconds(beat.text) > (beat.end - beat.start) * 1.4).length;

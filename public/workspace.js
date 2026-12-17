@@ -30,6 +30,7 @@ const ACTIONS = [
   { title: 'Export the project to a file', words: 'download backup share', press: 'project-export' },
   { title: 'Import a project file', words: 'load upload', press: 'project-import' },
   { title: 'Add reference files', words: 'picture image video audio upload', press: 'asset-files-add' },
+  { title: 'Add storyboard pictures', words: 'frames images sequence panels', press: 'frames-add' },
   { title: 'Add a character voice', words: 'speaker dialogue', press: 'voice-add' },
   { title: 'Open a text file as the brief', words: 'import txt md', press: 'import-button' },
   { title: 'Summarize a video into a brief', words: 'describe ollama', press: 'video-summary-add' },

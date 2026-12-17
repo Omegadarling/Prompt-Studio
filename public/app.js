@@ -5,7 +5,9 @@ import { listSavedProjects, saveSavedProject, readSavedProject, duplicateSavedPr
 import { createTimelineEditor } from '/timeline-editor.js';
 import { createModelOutput } from '/model-output.js';
 import { createResultHistory } from '/result-history.js';
+import { createFrameList } from '/frame-list.js';
 import { videoModel } from '/model-formats.mjs';
+import { jobPlan, scheduleFrames, framesApart, MAX_DIRECTOR_FRAMES } from '/storyboard-plan.mjs';
 import { createCompletionSounds } from '/completion-sounds.js';
 
 'use strict';
@@ -46,7 +48,9 @@ const els = Object.fromEntries([
   'project-delete-confirmation', 'project-delete-message', 'project-delete-confirm', 'project-delete-cancel',
   'output-script-view', 'output-timeline-view', 'script-view-button', 'timeline-view-button',
   'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-behaviour', 'timeline-length', 'timeline-length-field', 'timeline-stretch',
-  'target-model', 'target-hint', 'direction-note', 'options-note', 'prompt-label', 'project-chip-name', 'project-chip-state', 'project-new',
+  'target-model', 'target-hint', 'direction-note', 'options-note',
+  'frames-field', 'frames-note', 'frame-list', 'frames-add', 'frames-from-references', 'frames-even', 'frames-input', 'frames-status', 'frame-use', 'frame-use-help',
+  'pictures-to-frames', 'storyboard-frames-note', 'prompt-label', 'project-chip-name', 'project-chip-state', 'project-new',
   'model-formats', 'h3-output', 'model-output-view', 'model-output', 'model-output-rules', 'model-output-guide', 'model-output-clips', 'model-output-notes',
   'model-output-edited', 'model-output-edited-text', 'model-output-rebuild',
   'result-empty', 'result-content', 'result-paste', 'result-examples', 'result-drafts', 'result-undo', 'result-redo', 'result-versions', 'result-versions-button',
@@ -97,6 +101,17 @@ const modes = {
     example: 'Place the courier character from Picture 1 in the station environment from Picture 2. The courier walks toward the platform edge, pauses, and looks up at the glowing departure board. Keep the character design and station architecture faithful to the references. One medium-wide shot with a slow lateral tracking move. Quiet ventilation and footsteps. No dialogue, added text, or music.',
     references: 'Picture 1 — character identity: a compact stylized courier robot with a cream ceramic shell, two round blue eyes, a red canvas shoulder bag, and short articulated legs. Preserve these features.\nPicture 2 — environment: a spacious Art Deco railway platform with pale green tiled walls, brass arches, a glowing departure board with abstract unlettered bars, and warm overhead lamps. Use this architecture and lighting.',
   },
+  frames: {
+    help: 'This is the story for the whole video: who is in it, the look, the sound, anything true throughout. Each picture below gets a text for its own moment.',
+    example: 'Rook, a small round robot with a red shell and one blue eye, lives alone in a closed seaside fairground. One morning it finds a paper kite and learns to fly it. Stop-motion look with visible fingerprints in the clay, low golden light and long shadows. Wind, distant waves and soft motor sounds. No dialogue, no music.',
+    references: '',
+    frames: [
+      { description: 'Rook lies folded up beside a rusty carousel. Its eye flickers on and it slowly sits up.' },
+      { description: 'Close-up of a red kite caught in a fence. Rook’s claw reaches in and gently pulls it free.', cut: true },
+      { description: 'Rook runs along the pier holding the string. The kite jumps, drops, then lifts.', cut: true },
+      { description: 'The kite is high above the sea. Rook stands still at the end of the pier and watches it.' },
+    ],
+  },
 };
 
 let providerAvailable = false;
@@ -133,6 +148,9 @@ let resultDuration = null;
 let resultTiming = null;
 let resultCreativity = null;
 let resultStoryboardSettings = null;
+// The storyboard pictures a result was made with, at the times they had then.
+let resultFrames = null;
+let resultFrameUse = 'exact';
 let resultNeedsCheck = false;
 let resultPasting = false;
 let draftRevision = -1;
@@ -174,7 +192,7 @@ const connectionDrafts = {
 };
 
 const projectFields = {
-  prompt: 'prompt', rewriteInstructions: 'rewrite-instructions', mode: 'mode', duration: 'duration', outputFormat: 'output-format', targetModel: 'target-model',
+  prompt: 'prompt', rewriteInstructions: 'rewrite-instructions', mode: 'mode', duration: 'duration', outputFormat: 'output-format', targetModel: 'target-model', frameUse: 'frame-use',
   timing: 'timing', secondsPerChunk: 'seconds-per-chunk', chunkCount: 'chunk-count',
   creativity: 'creativity', audio: 'audio', music: 'music', exactText: 'exact-text', assetNewType: 'asset-new-type',
 };
@@ -198,7 +216,8 @@ const modelOutput = createModelOutput({
   document, elements: els,
   getScript: () => els.output.value,
   getOptions: () => ({ ...resultTimingOptions(), ...(hasStoryboardOutput() ? { shared: els['shared-continuity-output'].value } : {}),
-    assets: (resultMode || els.mode.value) === 't2v' ? [] : assets.map(({ type, description }) => ({ type, description })) }),
+    assets: (resultMode || els.mode.value) === 't2v' ? [] : inOrder(assets).map(({ type, description }) => ({ type, description })),
+    ...(resultFrames && framesApart({ outputFormat: hasStoryboardOutput() ? 'storyboard' : 'h3', frameUse: resultFrameUse }) ? { frames: resultFrames } : {}) }),
   onSelect() { timelineEditor.close(); markProjectChanged(); updateCounts(); },
   onEdit() { revision += 1; markProjectChanged(); updateCounts(); },
 });
@@ -212,7 +231,9 @@ const timelineEditor = createTimelineEditor({
     resultHistory.settle();
     els.output.value = text;
     resultOutputFormat ??= options.outputFormat;
-    resultMode ??= options.outputFormat === 'storyboard' ? 'reference' : els.mode.value;
+    resultMode ??= options.outputFormat === 'storyboard' ? 'reference' : serverMode();
+    // Stretching the clip moves its pictures along with the actions.
+    if (duration && resultFrames && els['timeline-stretch'].checked) resultFrames = resultFrames.map(frame => ({ ...frame, start: frame.start * duration / options.duration }));
     if (options.outputFormat === 'h3') resultDuration = duration ?? options.duration;
     else resultStoryboardSettings ??= { ...options.storyboard };
     resultTiming = 'cued';
@@ -220,6 +241,7 @@ const timelineEditor = createTimelineEditor({
     resultHistory.record(label, key);
     markChanged();
   },
+  getFrames: timelineFrames,
   onUndo: undoResult,
   onRedo: redoResult,
   onOpenChange: () => updateActions(),
@@ -274,24 +296,26 @@ function snapshotProject() {
     name: els['project-name'].value.trim() || 'Untitled project',
     fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
     previousH3Mode,
-    assets: assets.map(({ id, type, description }) => ({ id, type, description })),
+    assets: assets.map(({ id, type, description, frame }) => ({ id, type, description, ...(frame ? { frame: { ...frame } } : {}) })),
     characterVoices: characterVoices.map(({ id, name, presetId, description }) => ({ id, name, presetId, description })),
     review: { required: assetReviewRequired, changes: [...assetReviewChanges] },
     result: {
       output: els.output.value, sharedContinuity: els['shared-continuity-output'].value,
       outputFormat: resultOutputFormat, mode: resultMode, duration: resultDuration, timing: resultTiming, creativity: resultCreativity,
       storyboardSettings: resultStoryboardSettings ? { ...resultStoryboardSettings } : null,
-      report: els['storyboard-report'].textContent, formats: modelOutput.snapshot(),
+      report: els['storyboard-report'].textContent, formats: modelOutput.snapshot(), frames: resultFrames, frameUse: resultFrameUse,
     },
     media: [],
     suggestions: { assets: suggestedAssets.map(({ type, description }) => ({ type, description })), mode: suggestionMode, base: suggestionBase },
   };
 }
 
+// Work in progress stops when the page closes, so it is not part of what is kept.
+const DESCRIBING = /^(?:Waiting to describe this file|Reading media and drafting a description)…$/;
 const mediaDetails = () => [...assetMedia.entries()].map(([assetId, media]) => ({
   assetId, file: media.file, name: media.file.name, mimeType: media.mimeType,
   lastModified: media.file.lastModified || 0, proposal: media.proposal || '', warnings: media.warnings || '',
-  error: Boolean(media.error), status: media.status || '', edited: Boolean(media.edited),
+  error: Boolean(media.error), status: DESCRIBING.test(media.status) ? '' : media.status || '', edited: Boolean(media.edited),
 }));
 
 async function captureProject() {
@@ -384,7 +408,7 @@ function newProject() {
   cancelProjectReplacement();
   const blank = snapshotProject();
   Object.assign(blank, { name: '', assets: [], characterVoices: [], review: { required: false, changes: [] }, suggestions: { assets: [], mode: '', base: '' },
-    result: { output: '', sharedContinuity: '', outputFormat: null, mode: null, duration: null, timing: null, creativity: null, storyboardSettings: null, report: '', formats: { model: modelOutput.model, edits: [] } } });
+    result: { output: '', sharedContinuity: '', outputFormat: null, mode: null, duration: null, timing: null, creativity: null, storyboardSettings: null, report: '', formats: { model: modelOutput.model, edits: [] }, frames: null, frameUse: 'exact' } });
   Object.assign(blank.fields, { prompt: '', rewriteInstructions: '', exactText: '' });
   offerProject(validateProject(blank), null, workIsEmpty() ? '' : 'Start a new project? Your unsaved work will be cleared. Your settings stay as they are.');
 }
@@ -598,6 +622,7 @@ function restoreProject(raw, id = null, files = []) {
   resultCreativity = project.result.creativity ?? null;
   els['repair-guidance'].value = '';
   resultStoryboardSettings = project.result.storyboardSettings;
+  resultFrames = project.result.frames; resultFrameUse = project.result.frameUse;
   els.output.value = project.result.output;
   els['shared-continuity-output'].value = project.result.sharedContinuity;
   els['storyboard-report'].textContent = project.result.report;
@@ -753,17 +778,18 @@ function getStoryboardSettings() { return { secondsPerChunk: Number(els['seconds
 
 function getInput() {
   const storyboard = isStoryboard();
-  const mode = storyboard ? 'reference' : els.mode.value;
+  const mode = storyboard ? 'reference' : serverMode(), frames = frameAssets();
   return {
     prompt: els.prompt.value,
     rewriteInstructions: els.creativity.value === 'literal' ? '' : els['rewrite-instructions'].value,
     outputFormat: storyboard ? 'storyboard' : 'h3',
-    timing: storyboard || els.creativity.value === 'literal' ? 'cued' : els.timing.value || 'cued',
+    timing: storyboard || frames.length || els.creativity.value === 'literal' ? 'cued' : els.timing.value || 'cued',
     ...(storyboard ? { storyboard: getStoryboardSettings() } : {}),
     mode,
     duration: Number(els.duration.value),
     referenceNotes: mode === 't2v' ? '' : els['reference-notes'].value,
-    assets: mode === 't2v' ? [] : assets.map(({ id, type, description }) => ({ id, type, description })),
+    assets: mode === 't2v' ? [] : referenceAssets().map(({ id, type, description }) => ({ id, type, description })),
+    ...(frames.length ? { frames: frames.map(({ description, frame }) => ({ start: draftStart(frame), cut: frame.cut, description })), frameUse: els['frame-use'].value || 'exact' } : {}),
     characterVoices: characterVoices.map(({ id, name, presetId, description }) => ({ id, name, presetId, description })),
     creativity: els.creativity.value,
     audio: els.audio.value,
@@ -801,7 +827,7 @@ function updateActions() {
     enrich: 'Adds compatible lighting, texture and camera detail. No new events, people or lines.',
     fluff: 'Fluff up expands your idea first, then writes it, in two AI passes. Lots of visual detail and atmosphere, but no new plot, characters or dialogue.',
   }[els.creativity.value] ?? '';
-  els.mode.disabled = draftBusy || isStoryboard();
+  els.mode.disabled = draftBusy;
   els.timing.disabled = draftBusy || isStoryboard() || literalDraft;
   els.duration.disabled = draftBusy || isStoryboard();
   els['seconds-per-chunk'].disabled = draftBusy || !isStoryboard();
@@ -812,6 +838,8 @@ function updateActions() {
   els['voice-add'].disabled = draftBusy || characterVoices.length >= MAX_CHARACTER_VOICES;
   for (const control of voiceControls) control.disabled = draftBusy;
   els['asset-files-add'].disabled = aiBusy || assets.length >= MAX_ASSETS;
+  els['frames-add'].disabled = draftBusy || Boolean(connectionBusy) || Boolean(assetBusy) && assetBusy !== 'describe' || assets.length >= MAX_ASSETS;
+  for (const id of ['frames-from-references', 'frames-even', 'pictures-to-frames']) els[id].disabled = aiBusy;
   els['asset-suggest'].disabled = aiBusy || connectionIsDirty() || !assetAIReady || !els.prompt.value.trim() || assets.length >= MAX_ASSETS;
   els['asset-suggest'].textContent = assetBusy === 'suggest' ? 'Suggesting assets…' : 'Suggest from brief';
   els['asset-files-add'].textContent = assetBusy === 'describe' ? 'Describing files…' : 'Add files';
@@ -950,14 +978,18 @@ function markChanged() {
 }
 
 function updateMode() {
-  if (isStoryboard()) els.mode.value = 'reference';
+  els['frame-use'].value ||= 'exact';
+  if (isStoryboard() && !isFrames()) els.mode.value = 'reference';
+  // ComfyUI's storyboard starts from pictures, whichever way they are used.
+  for (const option of els.mode.options ?? []) option.disabled = isStoryboard() && !['reference', 'frames'].includes(option.value);
   const mode = modes[els.mode.value];
+  els['prompt-label'].textContent = isFrames() ? 'The whole story' : 'What happens in your video?';
   const needsReference = els.mode.value !== 't2v';
   els['reference-field'].hidden = !needsReference;
   els['reference-notes'].required = false;
   els['reference-label'].textContent = 'References';
-  els['mode-help'].textContent = isStoryboard() ? 'Storyboard Director works from reference pictures, the same ones in every chunk.' : mode.help;
-  els['reference-help'].textContent = 'Say what each file shows and what to take from it. Their order here is the order to upload them in.';
+  els['mode-help'].textContent = isStoryboard() && !isFrames() ? 'Storyboard Director works from reference pictures, the same ones in every chunk.' : mode.help;
+  els['reference-help'].textContent = isFrames() ? 'Optional. Pictures that show a character, place or style to keep the same in every frame.' : 'Say what each file shows and what to take from it. Their order here is the order to upload them in.';
   updateTarget();
   renderAssets();
   renderSuggestions();
@@ -994,6 +1026,9 @@ function updateStoryboardPresentation() {
   els['paste-chunk-count'].textContent = String(settings.chunkCount);
   els['storyboard-settings-note'].textContent = generatedStoryboard
     ? 'These values belong to the script shown here.' : 'These are the settings in your brief. Generate a storyboard before pasting it.';
+  const wired = resultFrames && framesApart({ outputFormat: resultOutputFormat, frameUse: resultFrameUse }) ? resultFrames : [];
+  els['storyboard-frames-note'].hidden = !wired.length;
+  els['storyboard-frames-note'].textContent = `Give each storyboard picture its own H3 Storyboard Image node. Switch the node on, set placement to “global time” and enter these seconds: ${wired.slice(0, MAX_DIRECTOR_FRAMES).map((frame, i) => `frame ${i + 1} at ${frame.start.toFixed(2)}`).join(', ')}.`;
   els['storyboard-report-status'].textContent = resultNeedsCheck ? 'Frame counts and chunk times as generated. Something has changed since.' : 'Frame counts and chunk times of this script.';
 }
 
@@ -1001,7 +1036,7 @@ function changeOutputFormat() {
   if (generating || projectBusy) return;
   const next = isStoryboard() ? 'storyboard' : 'h3';
   if (next === 'storyboard' && activeOutputFormat !== 'storyboard') previousH3Mode = els.mode.value;
-  if (next === 'h3' && activeOutputFormat === 'storyboard') els.mode.value = previousH3Mode;
+  if (next === 'h3' && activeOutputFormat === 'storyboard' && !isFrames()) els.mode.value = previousH3Mode;
   activeOutputFormat = next;
   updateMode();
   markChanged();
@@ -1026,16 +1061,118 @@ function updateTarget() {
   els['target-hint'].dataset.state = outside && !plan ? 'warning' : '';
 }
 
-// What the installed Storyboard Director makes of these settings: 24 fps, 17-frame steps, 22 shared frames.
-function storyboardLength({ secondsPerChunk, chunkCount }) {
-  if (!(secondsPerChunk > 0 && secondsPerChunk <= 15) || !Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 8) return null;
-  const frames = Math.max(39, Math.min(362, 17 * Math.ceil((Math.round(secondsPerChunk * 24) - 5) / 17) + 5));
-  return Number(((frames * chunkCount - 22 * (chunkCount - 1)) / 24).toFixed(1));
+// How long the installed Storyboard Director makes the video with these settings.
+function storyboardLength(storyboard) {
+  try { return Number(jobPlan({ outputFormat: 'storyboard', storyboard }).duration.toFixed(1)); } catch { return null; /* Still being typed. */ }
+}
+
+// ---- Storyboard pictures ------------------------------------------------------
+
+function isFrames() { return els.mode.value === 'frames'; }
+// The server knows a storyboard as full-reference mode with frames.
+function serverMode() { return isFrames() ? 'reference' : els.mode.value; }
+function frameAssets(list = assets) { return isFrames() ? list.filter(asset => asset.frame) : []; }
+function referenceAssets(list = assets) { return isFrames() ? list.filter(asset => !asset.frame) : list; }
+function inOrder(list) { return isFrames() ? [...frameAssets(list), ...referenceAssets(list)] : list; }
+function framesAreApart() { return framesApart({ outputFormat: isStoryboard() ? 'storyboard' : 'h3', frameUse: els['frame-use'].value }); }
+function draftStart(frame) { return String(frame.start).trim() === '' ? null : Number(frame.start); }
+
+// Frames are the first pictures a model gets. In ComfyUI exact frames have
+// nodes of their own, so the references start again at Picture 1 there.
+function numberedAssets(list = assets) {
+  const frames = frameAssets(list), references = referenceAssets(list);
+  return [...frames.map((asset, i) => ({ ...asset, number: i + 1, label: `Frame ${i + 1}` })),
+    ...(framesAreApart() ? numberAssets(references) : numberAssets([...frames, ...references]).slice(frames.length))];
+}
+
+// When each frame is on screen, or what is wrong with the times that were typed.
+function frameTimes() {
+  try {
+    const plan = jobPlan({ outputFormat: isStoryboard() ? 'storyboard' : 'h3', storyboard: getStoryboardSettings(), duration: Number(els.duration.value) });
+    return { duration: plan.duration, times: scheduleFrames(frameAssets().map(({ frame }) => ({ start: draftStart(frame) })), plan.duration, plan.chunks.slice(1).map(chunk => chunk.globalStart)) };
+  } catch (error) { return { problem: error.message, times: [] }; }
+}
+
+const frameList = createFrameList({
+  document, elements: els, maxText: MAX_ASSET_DESCRIPTION_LENGTH,
+  onStart: (id, value) => changeFrame(id, { start: value }),
+  onCut: (id, cut) => changeFrame(id, { cut }),
+  onText(id, value) {
+    if (assetMedia.has(id)) assetMedia.get(id).edited = true;
+    assets = assets.map(asset => asset.id === id ? { ...asset, description: value } : asset);
+    markChanged();
+  },
+  onMove: moveFrame,
+  onRemove: removeAsset,
+  onFiles: (files, id) => importAssetFiles(files, id, { frames: true }),
+  onReference: id => applyAssetChange(inOrder(assets.map(({ frame, ...asset }) => asset.id === id || !frame ? asset : { ...asset, frame })), 'Moved to your references. Say what to take from it.', id),
+  onSuggestion: (id, accept) => settleProposal(id, accept),
+});
+
+function changeFrame(id, change) {
+  if (generating) return;
+  assets = assets.map(asset => asset.id === id ? { ...asset, frame: { ...asset.frame, ...change } } : asset);
+  renderFrames(); markChanged();
+}
+
+// Times belong to the place in line, so only the pictures and their texts move.
+function moveFrame(id, to) {
+  const frames = frameAssets(), from = frames.findIndex(asset => asset.id === id);
+  if (generating || from < 0 || to < 0 || to >= frames.length || to === from) return;
+  const order = frames.slice();
+  order.splice(to, 0, ...order.splice(from, 1));
+  applyAssetChange([...order.map((asset, i) => ({ ...asset, frame: { ...asset.frame, start: frames[i].frame.start } })), ...referenceAssets()], `Frame ${from + 1} is now frame ${to + 1}.`, id, to < from ? 'up' : 'down');
+}
+
+function usePicturesAsFrames() {
+  if (generating || projectBusy || assetBusy) return;
+  els.mode.value = 'frames';
+  assets = inOrder(assets.map(asset => asset.type === 'picture' ? { ...asset, frame: asset.frame ?? { start: '', cut: false } } : asset));
+  updateMode(); markChanged();
+  els['frames-status'].textContent = 'Your pictures are now a storyboard. Put them in order and say what happens in each.';
+  revealSection(els['frame-list']);
+}
+
+function renderFrames(focusId, control) {
+  const frames = frameAssets(), { times, problem, duration } = frameTimes(), count = frames.length;
+  els['frames-field'].hidden = !isFrames();
+  const loose = referenceAssets().filter(asset => asset.type === 'picture').length;
+  els['pictures-to-frames'].hidden = els.mode.value !== 'reference' || loose < 2;
+  if (!isFrames()) return;
+  els['frames-from-references'].hidden = Boolean(count) || !loose;
+  els['frames-even'].hidden = !frames.some(({ frame }) => draftStart(frame) !== null);
+  els['frames-note'].textContent = !count ? 'No pictures yet' : problem ? 'Check the times' : `${count} ${count === 1 ? 'picture' : 'pictures'} · ${Number(duration.toFixed(1))} s`;
+  const warning = problem || (framesAreApart() && count > MAX_DIRECTOR_FRAMES ? `The ComfyUI workflow has ${MAX_DIRECTOR_FRAMES} storyboard image nodes. Frames ${MAX_DIRECTOR_FRAMES + 1} and later only guide the text.` : '');
+  if (warning || els['frames-status'].dataset.state) { els['frames-status'].textContent = warning; els['frames-status'].dataset.state = warning ? 'error' : ''; }
+  els['frame-use-help'].textContent = els['frame-use'].value === 'layout' ? 'The video copies where things are and how each picture is framed, not how it is drawn.'
+    : isStoryboard() ? 'Each picture goes into its own H3 Storyboard Image node in ComfyUI. The times to enter there come with the result.' : 'The video shows each picture at its time, exactly as it is.';
+  frameList.render(frames.map((asset, i) => {
+    const media = assetMedia.get(asset.id);
+    return { id: asset.id, number: i + 1, start: asset.frame.start, cut: asset.frame.cut, time: times[i], description: asset.description,
+      url: media?.url ?? '', file: media?.file.name ?? '', status: media?.status ?? '', error: Boolean(media?.error), proposal: media?.proposal ?? '' };
+  }), { busy: generating || Boolean(projectBusy), focusId, control });
+}
+
+// What a generated script keeps of its storyboard.
+function frameSnapshot() {
+  const { times } = frameTimes();
+  return frameAssets().map((asset, i) => ({ id: asset.id, start: times[i].start, cut: i > 0 && asset.frame.cut, description: asset.description }));
+}
+
+// The pictures shown above the timeline, wherever the script puts them now.
+function timelineFrames(model) {
+  const own = !resultFrames && isFrames() && !els.output.value.trim() ? frameSnapshot() : resultFrames ?? [];
+  return own.map((frame, i) => {
+    const label = `<Picture ${i + 1}>`, track = model.tracks.find(item => item.text.includes(label)), beat = track?.beats.find(item => item.text.includes(label));
+    const named = !framesApart({ outputFormat: hasStoryboardOutput() ? 'storyboard' : 'h3', frameUse: resultFrameUse });
+    return { label: `Frame ${i + 1}`, time: named && track ? (beat ? beat.start : track.start) + track.offset : frame.start, url: assetMedia.get(frame.id)?.url };
+  });
 }
 
 function syncAssetNotes() {
-  els['reference-notes'].value = serializeAssets(assets);
-  els['asset-count'].textContent = assets.length ? `${assets.length} ${assets.length === 1 ? 'file' : 'files'}` : 'None yet';
+  const references = referenceAssets();
+  els['reference-notes'].value = serializeAssets(references);
+  els['asset-count'].textContent = references.length ? `${references.length} ${references.length === 1 ? 'file' : 'files'}` : isFrames() ? 'Optional' : 'None yet';
 }
 
 function assetModeMessage() {
@@ -1046,7 +1183,8 @@ function assetModeMessage() {
 }
 
 function assetRole(asset) {
-  if (els.mode.value === 'reference') return 'Describe its role below';
+  if (isFrames() && asset.type !== 'picture') return 'A storyboard takes pictures only';
+  if (serverMode() === 'reference') return 'Describe its role below';
   if (asset.type !== 'picture') return 'Requires Full reference mode';
   if (els.mode.value === 'i2v' && asset.number === 1) return 'Opening frame';
   if (els.mode.value === 'l2v' && asset.number === 1) return 'Final frame';
@@ -1056,14 +1194,21 @@ function assetRole(asset) {
 
 function assetProblems() {
   if (els.mode.value === 't2v') return [];
-  const problems = [];
-  if (!assets.length) problems.push('Add at least one reference asset and describe what H3 should use from it.');
-  if (els.mode.value !== 'reference') {
+  const problems = [], references = referenceAssets();
+  if (isFrames()) {
+    if (!frameAssets().length) problems.push('Add your storyboard pictures first.');
+    const { problem } = frameTimes();
+    if (problem) problems.push(problem);
+    if (els.creativity.value === 'literal') problems.push('Verbatim cannot be combined with a storyboard. Choose another writing style.');
+    if (references.some(asset => asset.type !== 'picture')) problems.push('A storyboard takes pictures as references. Remove the audio or video reference.');
+    if (isStoryboard() && assets.length > 9 && !framesAreApart()) problems.push('The ComfyUI workflow takes 9 pictures in all. Use fewer sketches or references.');
+  } else if (!assets.length) problems.push('Add at least one reference asset and describe what H3 should use from it.');
+  if (serverMode() !== 'reference') {
     const count = els.mode.value === 'fl2v' ? 2 : 1;
     if (assets.length !== count || assets.some((asset) => asset.type !== 'picture')) problems.push(`This mode needs exactly ${count === 1 ? 'one Picture' : 'two Pictures'}. Use Full reference for mixed asset types.`);
   }
-  if (assets.some((asset) => !asset.description.trim())) problems.push('Describe every asset before formatting.');
-  if (serializeAssets(assets).length > MAX_REFERENCE_NOTES_LENGTH) problems.push(`Shorten your asset descriptions to a combined total of ${MAX_REFERENCE_NOTES_LENGTH.toLocaleString()} characters.`);
+  if (references.some((asset) => !asset.description.trim())) problems.push(isFrames() ? 'Describe every reference, or remove it.' : 'Describe every asset before formatting.');
+  if (serializeAssets(framesAreApart() ? references : inOrder(assets)).length > MAX_REFERENCE_NOTES_LENGTH) problems.push(`Shorten your asset descriptions to a combined total of ${MAX_REFERENCE_NOTES_LENGTH.toLocaleString()} characters.`);
   if (assetReviewRequired) problems.push('Review the changed asset numbers below, then choose “I reviewed the references”.');
   return problems;
 }
@@ -1075,9 +1220,9 @@ function assetTextMentions(text, label) {
 }
 
 function flagAssetRenumbering(before, after) {
-  const next = new Map(numberAssets(after).map((asset) => [asset.id, asset.label]));
+  const next = new Map(numberedAssets(after).map((asset) => [asset.id, asset.label]));
   const text = [els.prompt.value, els['rewrite-instructions'].value, els['exact-text'].value, ...after.map((asset) => asset.description)].join('\n');
-  const changes = numberAssets(before).filter((asset) => next.get(asset.id) !== asset.label);
+  const changes = numberedAssets(before).filter((asset) => next.get(asset.id) !== asset.label);
   if (!changes.some((asset) => assetTextMentions(text, asset.label))) return;
   for (const asset of changes) assetReviewChanges.add(`${asset.label} → ${next.get(asset.id) || 'removed'}`);
   assetReviewRequired = true;
@@ -1085,46 +1230,52 @@ function flagAssetRenumbering(before, after) {
   els['asset-review-message'].textContent = `Asset numbers changed: ${[...assetReviewChanges].join('; ')}. Review mentions in your brief, rewrite instructions, and asset descriptions before formatting. Your wording, protected text, and previous result have not been changed.`;
 }
 
-function applyAssetChange(next, notice, focusId, control = 'description') {
+function applyAssetChange(next, notice, focusId, control) {
   if (generating) return;
   flagAssetRenumbering(assets, next);
   assets = next;
   syncAssetNotes();
   renderAssets(focusId, control);
   markChanged();
-  els['asset-notice'].textContent = notice;
+  const place = frameAssets().some(asset => asset.id === focusId) ? 'frames-status' : 'asset-notice';
+  if (!els[place].dataset.state) els[place].textContent = notice;
 }
 
 function moveAsset(id, direction) {
   const index = assets.findIndex((asset) => asset.id === id);
   const target = index + direction;
-  if (index < 0 || target < 0 || target >= assets.length || generating) return;
+  if (index < 0 || target < 0 || target >= assets.length || generating || isFrames() && assets[target].frame) return;
   const next = assets.slice();
   [next[index], next[target]] = [next[target], next[index]];
-  const label = numberAssets(next).find((asset) => asset.id === id).label;
-  applyAssetChange(next, `Moved to position ${target + 1}. This asset is now ${label}.`, id, direction < 0 ? 'up' : 'down');
+  const label = numberedAssets(next).find((asset) => asset.id === id).label;
+  applyAssetChange(next, `Moved to position ${target + 1 - frameAssets().length}. This asset is now ${label}.`, id, direction < 0 ? 'up' : 'down');
 }
 
 function removeAsset(id) {
   if (generating) return;
   const index = assets.findIndex((asset) => asset.id === id);
   if (index < 0) return;
-  const label = numberAssets(assets)[index].label;
+  const label = numberedAssets().find((asset) => asset.id === id).label, wasFrame = frameAssets().some((asset) => asset.id === id);
   discardAssetMedia(id);
-  const next = assets.filter((asset) => asset.id !== id);
-  applyAssetChange(next, `${label} removed. Remaining assets have been renumbered.`, next[Math.min(index, next.length - 1)]?.id);
-  if (!next.length) focusSection(els['asset-add']);
+  const next = assets.filter((asset) => asset.id !== id), kin = wasFrame ? frameAssets(next) : referenceAssets(next), place = index - (wasFrame ? 0 : frameAssets().length);
+  applyAssetChange(next, wasFrame ? `${label} removed.` : `${label} removed. Remaining assets have been renumbered.`, kin[Math.min(place, kin.length - 1)]?.id);
+  if (!kin.length) focusSection(els[wasFrame ? 'frames-add' : 'asset-add']);
 }
 
-function renderAssets(focusId, focusControl = 'description') {
+function renderAssets(focusId, focusControl) {
+  const onFrame = frameAssets().some(asset => asset.id === focusId);
+  renderFrames(onFrame ? focusId : '', focusControl ?? 'text');
+  if (onFrame) focusId = '';
+  focusControl ??= 'description';
   const focusedId = document.activeElement?.id;
   const selection = document.activeElement?.selectionStart == null ? null : [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   mediaControls = [];
   els['asset-list'].replaceChildren();
-  els['asset-empty'].hidden = assets.length > 0;
+  els['asset-empty'].hidden = referenceAssets().length > 0;
+  els['asset-empty'].textContent = isFrames() ? 'None yet. The storyboard works without any.' : 'Drop files on your brief, or add them here.';
   els['asset-mode-help'].textContent = assetModeMessage();
-  els['asset-mode-help'].dataset.state = els.mode.value !== 'reference' && assets.length && assetProblems().some((problem) => problem.startsWith('This mode')) ? 'error' : '';
-  const items = numberAssets(assets);
+  els['asset-mode-help'].dataset.state = serverMode() !== 'reference' && assets.length && assetProblems().some((problem) => problem.startsWith('This mode')) ? 'error' : '';
+  const items = numberedAssets().slice(frameAssets().length);
   let focusTarget;
   for (const [index, asset] of items.entries()) {
     const card = document.createElement('article');
@@ -1183,7 +1334,14 @@ function renderAssets(focusId, focusControl = 'description') {
     role.className = 'asset-role';
     role.textContent = assetRole(asset);
     role.dataset.state = els.mode.value !== 'reference' && asset.type !== 'picture' ? 'error' : '';
-    typeRow.append(type, role);
+    if (isFrames() && asset.type === 'picture') {
+      const promote = document.createElement('button');
+      promote.type = 'button'; promote.className = 'text-button'; promote.textContent = 'Make it a frame'; promote.disabled = generating;
+      promote.setAttribute('aria-label', `Make ${asset.label} a storyboard frame`);
+      promote.addEventListener('click', () => applyAssetChange(inOrder(assets.map(item => item.id === asset.id ? { ...item, frame: { start: '', cut: false } } : item)), 'Added to the end of your storyboard.', asset.id));
+      controls.promote = promote;
+    }
+    typeRow.append(type, role, ...(controls.promote ? [controls.promote] : []));
     const descriptionLabel = document.createElement('label');
     const description = document.createElement('textarea');
     description.id = `asset-description-${asset.id}`;
@@ -1218,7 +1376,7 @@ function renderAssets(focusId, focusControl = 'description') {
   updateActions();
 }
 
-function loadExampleAssets(referenceText) {
+function loadExampleAssets(referenceText, frames = []) {
   for (const id of assetMedia.keys()) discardAssetMedia(id);
   suggestedAssets = [];
   renderSuggestions();
@@ -1227,6 +1385,7 @@ function loadExampleAssets(referenceText) {
     type: /^Audio/i.test(line) ? 'audio' : /^Video/i.test(line) ? 'video' : 'picture',
     description: line.replace(/^(?:Picture|Audio|Video)\s+\d+\s*[—:\-]\s*/i, ''),
   })) : [];
+  assets = [...frames.map(({ description, cut = false }) => ({ id: `asset-${++assetSequence}`, type: 'picture', description, frame: { start: '', cut } })), ...assets];
   assetReviewRequired = false;
   assetReviewChanges.clear();
   els['asset-review'].hidden = true;
@@ -1519,17 +1678,13 @@ function renderAssetMedia(asset) {
     apply.dataset.localAction = 'true';
     apply.setAttribute('aria-label', `Use suggested description for ${asset.label}`);
     apply.addEventListener('click', () => {
-      if (generating || assetBusy || assetMedia.get(asset.id) !== media) return;
-      assets = assets.map((item) => item.id === asset.id ? { ...item, description: media.proposal } : item);
-      media.proposal = ''; media.status = `Description applied. Review it against your file. ${media.warnings || ''}`.trim();
-      syncAssetNotes(); renderAssets(asset.id); markChanged();
+      if (assetMedia.get(asset.id) === media) settleProposal(asset.id, true);
     });
     const keep = document.createElement('button');
     keep.type = 'button'; keep.className = 'text-button'; keep.textContent = 'Keep my description';
     keep.dataset.localAction = 'true';
     keep.addEventListener('click', () => {
-      if (generating || assetBusy || assetMedia.get(asset.id) !== media) return;
-      media.proposal = ''; media.status = 'Your description was kept.'; renderAssets(asset.id); markProjectChanged();
+      if (assetMedia.get(asset.id) === media) settleProposal(asset.id, false);
     });
     mediaControls.push(apply, keep);
     proposal.append(text, apply, keep); section.append(proposal);
@@ -1542,23 +1697,41 @@ function renderAssetMedia(asset) {
   return section;
 }
 
-async function importAssetFiles(files, targetId) {
-  if (generating || projectBusy || assetBusy || connectionBusy) return;
+// Take a description that was drafted from the file, or keep the one that is there.
+function settleProposal(id, accept) {
+  const media = assetMedia.get(id);
+  if (generating || assetBusy || !media?.proposal) return;
+  if (accept) assets = assets.map(asset => asset.id === id ? { ...asset, description: media.proposal } : asset);
+  media.status = accept ? `Description applied. Review it against your file. ${media.warnings || ''}`.trim() : 'Your description was kept.';
+  media.proposal = '';
+  if (accept) syncAssetNotes();
+  renderAssets(id);
+  if (accept) markChanged(); else markProjectChanged();
+}
+
+// Files wait here for their turn to be looked at, so more can be added meanwhile.
+const describeQueue = [];
+
+async function importAssetFiles(files, targetId, { frames = false } = {}) {
+  if (generating || projectBusy || assetBusy && assetBusy !== 'describe' || connectionBusy) return;
   // Only Ollama can look at files. Without it they are attached for you to describe.
   const describes = !connectionIsDirty() && providerAvailable && savedConnection?.kind === 'ollama';
   clearError();
   cancelExampleReplacement();
-  const context = { prompt: els.prompt.value, mode: els.mode.value, connectionFingerprint: savedConnectionFingerprint };
+  const mode = els.mode.value, context = { prompt: els.prompt.value, mode: serverMode(), connectionFingerprint: savedConnectionFingerprint };
+  // Storyboard files are mostly numbered: frame 2 comes before frame 10.
+  const ordered = Array.from(files);
+  if (frames && !targetId) ordered.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const jobs = [];
   const errors = [];
   let next = assets.slice();
-  for (const file of Array.from(files)) {
+  for (const file of ordered) {
     try {
       const info = mediaType(file);
       let asset = targetId ? next.find((item) => item.id === targetId) : null;
       if (targetId && (!asset || asset.type !== info.type)) throw new Error(`${file.name}: choose a file matching this card’s type, or change the card type first.`);
       if (!targetId && next.length >= MAX_ASSETS) throw new Error(`You can add up to ${MAX_ASSETS} assets. ${file.name} was not added.`);
-      if (!asset) { asset = { id: nextAssetId(), type: info.type, description: '' }; next.push(asset); }
+      if (!asset) { asset = { id: nextAssetId(), type: info.type, description: '', ...(frames && info.type === 'picture' ? { frame: { start: '', cut: false } } : {}) }; next.push(asset); }
       discardAssetMedia(asset.id);
       const media = { file, ...info, url: URL.createObjectURL(file), status: describes ? 'Waiting to describe this file…' : '', proposal: '', error: false, edited: false };
       assetMedia.set(asset.id, media);
@@ -1566,17 +1739,23 @@ async function importAssetFiles(files, targetId) {
     } catch (error) { errors.push(error.message); }
   }
   if (!jobs.length) { if (errors.length) showError(errors.join(' ')); return; }
+  next = inOrder(next);
   if (!describes) {
-    applyAssetChange(next, `${jobs.length === 1 ? 'File added' : `${jobs.length} files added`}. Describe what ${jobs.length === 1 ? 'it shows' : 'each one shows'} and what to take from it.`, jobs[0].id);
+    applyAssetChange(next, frames ? `${targetId ? 'Picture replaced' : jobs.length === 1 ? 'Picture added' : `${jobs.length} pictures added`}. Say what happens ${jobs.length === 1 ? 'in it' : 'in each one'}.` : `${jobs.length === 1 ? 'File added' : `${jobs.length} files added`}. Describe what ${jobs.length === 1 ? 'it shows' : 'each one shows'} and what to take from it.`, jobs[0].id);
     if (errors.length) showError(errors.join(' '));
     return;
   }
+  describeQueue.push(...jobs.map(job => ({ ...job, context, mode })));
+  const working = assetBusy === 'describe';
   assetBusy = 'describe';
   applyAssetChange(next, 'Files added. Drafting descriptions one at a time; you can still edit the cards.');
+  if (frames) els['frames-status'].textContent = 'Pictures added. Your AI is looking at them one by one; you can already write.';
   if (errors.length) showError(errors.join(' '));
+  if (working) return;
   let refreshConnection = false;
   try {
-    for (const { id, media, initialDescription } of jobs) {
+    while (describeQueue.length) {
+      const { id, media, initialDescription, context, mode } = describeQueue.shift();
       if (!assets.some((item) => item.id === id) || assetMedia.get(id) !== media) continue;
       media.status = 'Reading media and drafting a description…'; renderAssets();
       try {
@@ -1592,7 +1771,7 @@ async function importAssetFiles(files, targetId) {
         media.warnings = warningText(result.warnings);
         if (media.type === 'audio') media.warnings = `Based on speech transcription; nonverbal sounds, music, and voice timbre were not analyzed. ${media.warnings}`.trim();
         if (media.type === 'video') media.warnings = `Based on three sampled frames, without video audio; check motion and continuity yourself. ${media.warnings}`.trim();
-        const unchanged = !media.edited && current.description === initialDescription && els.prompt.value === context.prompt && els.mode.value === context.mode;
+        const unchanged = !media.edited && current.description === initialDescription && els.prompt.value === context.prompt && els.mode.value === mode;
         if (unchanged && !initialDescription.trim()) {
           assets = assets.map((item) => item.id === id ? { ...item, description: result.description.trim() } : item);
           syncAssetNotes(); markChanged();
@@ -1609,13 +1788,15 @@ async function importAssetFiles(files, targetId) {
       }
       renderAssets();
       if (refreshConnection) {
-        for (const job of jobs) if (job.media.status === 'Waiting to describe this file…') { job.media.error = true; job.media.status = 'Connection changed. Choose Try describing again after checking the connection.'; }
+        for (const job of describeQueue.splice(0)) { job.media.error = true; job.media.status = 'Connection changed. Choose Try describing again after checking the connection.'; }
+        renderAssets();
         break;
       }
     }
   } finally {
     assetBusy = ''; renderAssets(); updateActions();
-    announce('Media description requests finished. Review each card; your brief and previous result were kept.');
+    if (isFrames() && frameAssets().length && !els['frames-status'].dataset.state) els['frames-status'].textContent = '';
+    announce('Your AI has looked at the files. Check what it wrote.');
     if (refreshConnection) await loadStatus();
   }
 }
@@ -1650,8 +1831,8 @@ async function suggestAssets() {
   if (!els.prompt.value.trim()) { showError('Add a video brief before suggesting assets.'); focusSection(els.prompt); return; }
   const snapshot = JSON.stringify([els.prompt.value, els.mode.value, assets]);
   const slots = assetSlotSnapshot();
-  const initiallyEmpty = !assets.length;
-  const input = { prompt: els.prompt.value, mode: els.mode.value, assets: assets.map(({ id, type, description }) => ({ id, type, description })), connectionFingerprint: savedConnectionFingerprint };
+  const initiallyEmpty = !assets.length, mode = els.mode.value;
+  const input = { prompt: els.prompt.value, mode: serverMode(), assets: assets.map(({ id, type, description }) => ({ id, type, description })), connectionFingerprint: savedConnectionFingerprint };
   assetBusy = 'suggest'; cancelExampleReplacement(); clearError(); updateActions(); renderSuggestions();
   let refreshConnection = false;
   try {
@@ -1659,7 +1840,7 @@ async function suggestAssets() {
     if (!Array.isArray(result.assets) || result.assets.length > MAX_ASSETS || result.assets.some((asset) => !['picture', 'audio', 'video'].includes(asset.type) || typeof asset.description !== 'string' || asset.description.length > MAX_ASSET_DESCRIPTION_LENGTH)) throw new Error('No usable asset suggestions were returned. Your existing cards were kept.');
     suggestedAssets = result.assets.map(({ type, description }) => ({ type, description: description.trim() }));
     markProjectChanged();
-    suggestionMode = input.mode;
+    suggestionMode = mode;
     suggestionBase = slots;
     const unchanged = snapshot === JSON.stringify([els.prompt.value, els.mode.value, assets]);
     els['asset-suggestions-help'].textContent = `${unchanged ? 'Review these guesses before adding them. Existing cards stay unchanged.' : 'Your draft changed during the request. These guesses used the earlier brief; review them before adding. Return to the original mode to apply them.'} ${slots !== assetSlotSnapshot() ? 'Your asset order or types also changed; suggest again to preserve their numbering.' : ''} ${warningText(result.warnings)}`.trim();
@@ -2213,7 +2394,8 @@ async function generate(event) {
   const usesLocalProvider = ['ollama', 'lmstudio'].includes(savedConnection?.kind);
   const submitted = getInput();
   const usesExpansion = submitted.creativity === 'fluff';
-  const mayRepairStoryboard = submitted.outputFormat === 'storyboard' && submitted.creativity !== 'literal';
+  const submittedFrames = submitted.frames ? frameSnapshot() : null;
+  const mayRepairStoryboard = (submitted.outputFormat === 'storyboard' || submittedFrames) && submitted.creativity !== 'literal';
   startGenerationProgress(submitted);
   let refreshConnection = false;
   announce(usesExpansion
@@ -2242,6 +2424,7 @@ async function generate(event) {
     resultTiming = submitted.timing;
     resultCreativity = submitted.creativity;
     resultStoryboardSettings = submitted.storyboard || null;
+    resultFrames = submittedFrames; resultFrameUse = submitted.frameUse ?? 'exact';
     resultNeedsCheck = false;
     markProjectChanged();
     els['storyboard-report'].textContent = typeof result.storyboardReport === 'string' ? result.storyboardReport : '';
@@ -2283,7 +2466,12 @@ function getResultInput() {
   if (input.creativity === 'literal') input.timing = 'cued';
   input.rewriteInstructions = input.creativity === 'literal' ? '' : els['rewrite-instructions'].value;
   input.duration = resultDuration ?? input.duration;
-  input.assets = input.mode === 't2v' ? [] : assets.map(({ id, type, description }) => ({ id, type, description }));
+  // A result keeps the storyboard it was made with, whatever the brief says by now.
+  const references = assets.filter(asset => !asset.frame || !resultFrames && asset.description.trim());
+  input.assets = input.mode === 't2v' ? [] : references.map(({ id, type, description }) => ({ id, type, description }));
+  delete input.frames; delete input.frameUse;
+  if (resultFrames) Object.assign(input, { mode: 'reference', frameUse: resultFrameUse,
+    frames: resultFrames.filter(frame => hasStoryboardOutput() || frame.start <= input.duration).map(({ start, cut, description }) => ({ start, cut, description })) });
   input.referenceNotes = input.mode === 't2v' ? '' : els['reference-notes'].value;
   if (hasStoryboardOutput()) input.storyboard = resultStoryboardSettings || getStoryboardSettings();
   else delete input.storyboard;
@@ -2296,6 +2484,7 @@ function resultSnapshot() {
     report: els['storyboard-report'].textContent, validation: lastValidation,
     outputFormat: resultOutputFormat, mode: resultMode, duration: resultDuration,
     timing: resultTiming, creativity: resultCreativity, storyboard: resultStoryboardSettings ? { ...resultStoryboardSettings } : null,
+    frames: resultFrames, frameUse: resultFrameUse,
   };
 }
 
@@ -2437,6 +2626,7 @@ function showResult(previous, message) {
   resultTiming = previous.timing;
   resultCreativity = previous.creativity ?? null;
   resultStoryboardSettings = previous.storyboard ? { ...previous.storyboard } : null;
+  resultFrames = previous.frames ?? null; resultFrameUse = previous.frameUse ?? 'exact';
   revision += 1;
   markProjectChanged();
   modelOutput.refresh(); timelineEditor.refresh(message);
@@ -2541,8 +2731,8 @@ async function validate({ quiet = false } = {}) {
 // Pictures, video and audio become references, wherever they are dropped or pasted.
 function addMediaFiles(files) {
   if (els.mode.value === 't2v') { els.mode.value = 'reference'; updateMode(); }
-  revealSection(els['asset-list']);
-  return importAssetFiles(files);
+  revealSection(els[isFrames() ? 'frame-list' : 'asset-list']);
+  return importAssetFiles(files, null, { frames: isFrames() });
 }
 
 const isTextFile = file => /\.(txt|md)$/i.test(file.name);
@@ -2625,6 +2815,20 @@ els['asset-files-input'].addEventListener('change', () => {
   return importAssetFiles(files);
 });
 els['asset-suggest'].addEventListener('click', suggestAssets);
+els['frames-add'].addEventListener('click', () => { if (!els['frames-add'].disabled) els['frames-input'].click(); });
+els['frames-input'].addEventListener('change', () => {
+  const files = Array.from(els['frames-input'].files || []);
+  els['frames-input'].value = '';
+  return importAssetFiles(files, null, { frames: true });
+});
+els['frames-even'].addEventListener('click', () => {
+  if (generating) return;
+  assets = assets.map(asset => asset.frame ? { ...asset, frame: { ...asset.frame, start: '' } } : asset);
+  renderFrames(); markChanged();
+});
+els['frame-use'].addEventListener('change', () => { renderAssets(); markChanged(); });
+els['frames-from-references'].addEventListener('click', usePicturesAsFrames);
+els['pictures-to-frames'].addEventListener('click', usePicturesAsFrames);
 els['asset-suggestions-apply'].addEventListener('click', () => applySuggestions());
 els['asset-suggestions-dismiss'].addEventListener('click', () => { if (projectBusy) return; suggestedAssets = []; renderSuggestions(); markProjectChanged(); });
 els['asset-add'].addEventListener('click', () => {
@@ -2645,7 +2849,8 @@ els['asset-review-confirm'].addEventListener('click', () => {
 els.mode.addEventListener('change', () => { updateMode(); markChanged(); });
 els['output-format'].addEventListener('change', changeOutputFormat);
 els.timing.addEventListener('change', markChanged);
-for (const id of ['prompt', 'rewrite-instructions', 'duration', 'seconds-per-chunk', 'chunk-count', 'reference-notes', 'creativity', 'audio', 'music', 'exact-text', 'output', 'shared-continuity-output']) {
+for (const id of ['duration', 'seconds-per-chunk', 'chunk-count']) els[id].addEventListener('input', () => { updateTarget(); renderFrames(); markChanged(); });
+for (const id of ['prompt', 'rewrite-instructions', 'reference-notes', 'creativity', 'audio', 'music', 'exact-text', 'output', 'shared-continuity-output']) {
   els[id].addEventListener('input', markChanged);
 }
 els['validate-button'].addEventListener('click', () => validate());
@@ -2704,7 +2909,7 @@ function loadExample(choice = null) {
   }
   const mode = modes[els.mode.value];
   els.prompt.value = choice?.prompt ?? mode.example;
-  loadExampleAssets(mode.references);
+  loadExampleAssets(mode.references, mode.frames);
   els['exact-text'].value = '';
   clearError();
   markChanged();
@@ -2717,6 +2922,7 @@ const examples = [
   { title: 'Two people talk at a lighthouse', detail: 'Dialogue and a cut · 10 seconds', mode: 't2v', duration: '10', prompt: 'Night, heavy rain. Mira, a small girl in a red raincoat, knocks on the door of a dark lighthouse and calls out: "Hello? Your light has gone out." The door opens and Captain Hale, an old keeper with a grey beard, lifts his lantern. Cut to a close-up of Hale, who says warmly: "Then we had better climb, little one." Cinematic, warm lantern light against cold blue rain. Rain and distant waves, no music.' },
   { title: 'A paper boat drifts', detail: 'From a first frame · 5 seconds', mode: 'i2v', duration: '5' },
   { title: 'A brass flower opens', detail: 'From a first and last frame · 5 seconds', mode: 'fl2v', duration: '5' },
+  { title: 'A robot finds a kite', detail: 'From a storyboard · 16 seconds', mode: 'frames', duration: '16' },
   { title: 'A courier looks up', detail: 'From reference pictures · 8 seconds', mode: 'reference', duration: '8' },
 ];
 els['result-examples'].replaceChildren(...examples.map(example => {

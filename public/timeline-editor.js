@@ -276,12 +276,13 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     return { ruler, grid: { size: step / span, offset: (first - from) / span } };
   }
   function renderFrames(track) {
-    const span = track.end - track.start, inside = getFrames().filter(frame => frame.time >= onClock(track, track.start) - 1e-6 && frame.time < onClock(track, track.end) - 1e-6);
+    const span = track.end - track.start, last = track === model.tracks.at(-1), inside = getFrames(model).filter(frame => frame.time >= onClock(track, track.start) - 1e-6 && (last || frame.time < onClock(track, track.end) - 1e-6));
     if (!inside.length) return null;
     const strip = node('div', 'timeline-frames');
-    for (const frame of inside) {
+    for (const [i, frame] of inside.entries()) {
       const item = node('div', 'timeline-frame'), caption = node('span', '', frame.label);
-      item.style.left = `${clamp((frame.time - onClock(track, track.start)) / span, 0, 1) * 100}%`;
+      const place = time => clamp((time - onClock(track, track.start)) / span, 0, 0.94) * 100, room = i + 1 < inside.length ? place(inside[i + 1].time) - place(frame.time) : 100 - place(frame.time);
+      item.style.left = `${place(frame.time)}%`; item.style.maxWidth = `${Math.max(room, 4)}%`;
       item.title = `${frame.label} at ${trim(frame.time, 2)} s`;
       if (frame.url) { const image = node('img'); image.src = frame.url; image.alt = ''; item.append(image); }
       item.append(caption); strip.append(item);

@@ -152,3 +152,20 @@ test('generation plans framed clips as data, for every writing style', async () 
     assert.match(result.text, /<Picture 3>/); assert.equal(result.storyboardInputs, undefined); assert.deepEqual(result.validation.errors, []);
   }
 });
+
+test('a time that the model rounded past a join, a cut or the end is settled there instead of losing the plan', () => {
+  const plain = (extra = {}) => story({ frames: undefined, ...extra }), { duration, chunks } = storyboardPlan({ secondsPerChunk: 10, chunkCount: 2 }), join = chunks[1].globalStart;
+  const ranges = (events, input = plain(), cuts = []) => {
+    const text = compile(plan({ events, cuts }, 2), input);
+    assert.deepEqual(validateStoryboard(text, normalizeJob(input)).errors, []);
+    return parseTimeline(splitStoryboardText(text).script, { outputFormat: 'storyboard', storyboard: { secondsPerChunk: 10, chunkCount: 2 } }).tracks.flatMap(track => track.beats.map(beat => [beat.start, beat.end].map(time => Number((time + track.offset).toFixed(3)))));
+  };
+  assert.equal(join, 10.125); assert.equal(Number(duration.toFixed(3)), 19.333);
+  assert.deepEqual(ranges([event(1, 10.2, 'Rook sleeps'), event(10.1, 19.5, 'Rook walks')]), [[1, 10.125], [10.125, 19.333]]);
+  assert.deepEqual(ranges([event(1, 10.2, 'Rook sleeps'), line(10.05, 12, 'Where am I?')]), [[1, 10.125], [10.125, 12]], 'a spoken line no longer crosses the join by a hair');
+  assert.deepEqual(ranges([event(1, 5.1, 'Rook sleeps'), event(5, 8, 'Rook stands')], plain(), [{ time: 5, subjects: ['rook'], description: 'A close-up of Rook' }]), [[1, 5], [5, 8]]);
+  assert.deepEqual(ranges([event(1, 9, 'Rook sleeps'), event(19.6, null, 'The light goes out')]), [[1, 9], [19.333, 19.333]]);
+  assert.doesNotMatch(compile(plan({ events: [event(1, 9, 'Rook sleeps')], cuts: [{ time: 10.1, subjects: [], description: 'The platform appears' }] }, 2), plain()), /\[Shot 2\]/, 'a cut at a join is the join');
+  assert.throws(() => ranges([event(1, 21, 'Rook sleeps')]), /beyond the finished 19\.333-second video/, 'a real overrun is still reported');
+  assert.throws(() => ranges([event(1, 10.2, 'Rook sleeps')], plain({ prompt: 'From 1 to 10.2 seconds, Rook sleeps.' })), /needs continuation/, 'a time the user wrote stays exact');
+});

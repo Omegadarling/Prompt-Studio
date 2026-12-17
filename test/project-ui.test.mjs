@@ -1222,3 +1222,88 @@ test('video character suggestions are cleared on dismissal, another video, and p
   assert.equal(ui.get('voice-list').children.length, 0);
   assert.equal(ui.get('prompt').value, incoming.fields.prompt);
 });
+
+// ---- Storyboard pictures ------------------------------------------------------
+
+const picture = name => new File([Buffer.from([1, 2, 3])], name, { type: 'image/png' });
+const frameRow = (ui, index) => {
+  const row = ui.get('frame-list').children[index], all = nodes(row), labelled = text => all.find(node => node.attributes['aria-label']?.startsWith(text));
+  return { row, id: row.dataset.frameId, start: labelled('Start of'), text: labelled('What happens in'), begins: labelled('How frame'), up: all.find(node => node.textContent === '↑'), down: all.find(node => node.textContent === '↓'), remove: labelled('Remove frame'), aside: labelled('Use frame'), image: all.find(node => node.tagName === 'img') };
+};
+const enter = (control, value, event = 'input') => { control.value = value; control.listeners[event](); };
+async function createStoryboard({ names = ['shot_10.png', 'shot_2.png', 'shot_1.png'], duration = '12', ...options } = {}) {
+  const ui = await createUI({ available: false, ...options });
+  ui.set('prompt', 'Rook wakes in an empty station.'); ui.set('mode', 'frames', 'change'); ui.set('duration', duration);
+  ui.get('frames-input').files = names.map(picture);
+  const adding = ui.get('frames-input').listeners.change();
+  // An AI that can see describes the pictures first; the test answers for it.
+  await (options.available ? nextTask() : adding);
+  return ui;
+}
+const framePlan = `subject_definitions:\n<Subject 1> is Rook. A red robot.\n<Picture 1> is the first frame of [Shot 1].\n<Picture 2> is a keyframe of [Shot 1], reached at 4.000 seconds.\n\nsummary:\n[keyframe completion] Rook wakes.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - same.\n\ndetailed_description:\nQuiet look.\n[Shot 1] The shot begins from <Picture 1>. Rook sleeps.\nFrom 0.500 to 3.000 seconds, Rook snores.\nAt 4.000 seconds, the shot's keyframe corresponds to <Picture 2>.\nFrom 4.500 to 8.000 seconds, Rook sits up.\n\noverall_soundscape:\nHum.\n\nnon_diegetic_music:\nN/A`;
+
+test('storyboard pictures line up by name, with even times until one is typed', async () => {
+  const ui = await createStoryboard();
+  assert.equal(ui.get('frames-field').hidden, false); assert.equal(ui.get('prompt-label').textContent, 'The whole story');
+  assert.deepEqual([0, 1, 2].map(i => frameRow(ui, i).start.placeholder), ['0', '4', '8']); assert.equal(ui.get('frames-note').textContent, '3 pictures · 12 s');
+  const exported = await ui.export(); assert.deepEqual(exported.media.map(item => item.name), ['shot_1.png', 'shot_2.png', 'shot_10.png'], 'shot 2 comes before shot 10');
+  assert.equal(frameRow(ui, 0).begins, undefined, 'nothing comes before the first frame');
+  enter(frameRow(ui, 1).start, '2', 'change'); assert.deepEqual([0, 1, 2].map(i => frameRow(ui, i).start.placeholder), ['0', '2', '7']);
+  ui.set('duration', '22'); assert.equal(frameRow(ui, 2).start.placeholder, '12');
+  enter(frameRow(ui, 2).start, '1', 'change'); assert.match(ui.get('frames-status').textContent, /Frame 3 starts at 1 s, so it must come after frame 2/); assert.equal(ui.get('frames-note').textContent, 'Check the times');
+  ui.click('frames-even'); assert.equal(ui.get('frames-status').textContent, ''); assert.equal(frameRow(ui, 1).start.value, ''); assert.equal(ui.get('frames-even').hidden, true);
+});
+
+test('the request carries the story, each picture’s text and time, and the other references apart', async () => {
+  const ui = await createStoryboard({ available: true });
+  ui.finish(0, { description: 'A bench.', warnings: [] }); await nextTask(); await nextTask(); ui.finish(1, { description: 'A clock.', warnings: [] }); await nextTask(); await nextTask(); ui.finish(2, { description: 'A door.', warnings: [] }); await nextTask(); await nextTask();
+  assert.deepEqual([0, 1, 2].map(i => frameRow(ui, i).text.value), ['A bench.', 'A clock.', 'A door.'], 'an AI that can see drafts the empty texts');
+  enter(frameRow(ui, 1).text, 'The clock strikes six.'); enter(frameRow(ui, 1).begins, 'cut', 'change'); enter(frameRow(ui, 2).start, '9', 'change');
+  addAsset(ui, 'picture', 'Rook, front view.'); assert.match(nodes(ui.get('asset-list').children[0]).map(node => node.textContent).join(' '), /<Picture 4>/, 'references are numbered after the frames');
+  const generating = ui.generate(), { input } = ui.requests[3];
+  assert.equal(input.mode, 'reference'); assert.equal(input.timing, 'cued'); assert.equal(input.frameUse, 'exact'); assert.deepEqual(input.assets.map(asset => asset.description), ['Rook, front view.']);
+  assert.deepEqual(input.frames, [{ start: null, cut: false, description: 'A bench.' }, { start: null, cut: true, description: 'The clock strikes six.' }, { start: 9, cut: false, description: 'A door.' }]);
+  ui.finish(3, { text: framePlan, validation: valid }); await generating;
+  ui.click('timeline-view-button');
+  const strip = nodes(ui.get('timeline-tracks')).filter(node => node.className === 'timeline-frame'); assert.deepEqual(strip.map(node => node.title), ['Frame 1 at 0 s', 'Frame 2 at 4 s', 'Frame 3 at 9 s'], 'each picture sits where the script puts it');
+  ui.click('frames-even'); ui.set('duration', '30');
+  const checking = ui.click('validate-button'); assert.deepEqual(ui.requests[4].input.frames.map(frame => frame.start), [0, 4.5, 9], 'a result is checked against the times it was made with'); assert.equal(ui.requests[4].input.assets.length, 1);
+  ui.finish(4, valid); await checking;
+  const saved = await ui.export(); assert.deepEqual(saved.result.frames.map(frame => [frame.start, frame.cut]), [[0, false], [4.5, true], [9, false]]);
+});
+
+test('frames keep their times in place when the pictures change order, and move to and from the references', async () => {
+  const ui = await createStoryboard(); for (const [i, text] of ['One.', 'Two.', 'Three.'].entries()) enter(frameRow(ui, i).text, text);
+  enter(frameRow(ui, 1).start, '3', 'change'); enter(frameRow(ui, 2).begins, 'cut', 'change');
+  const order = () => ui.get('frame-list').children.map((_, i) => frameRow(ui, i)).map(row => `${row.text.value}${row.start.value ? `@${row.start.value}` : ''}${row.begins?.value === 'cut' ? ' cut' : ''}`);
+  frameRow(ui, 2).up.listeners.click(); assert.deepEqual(order(), ['One.', 'Three.@3 cut', 'Two.']); assert.match(ui.get('frames-status').textContent, /Frame 3 is now frame 2/);
+  frameRow(ui, 0).aside.listeners.click(); assert.deepEqual(order(), ['Three.@3', 'Two.']); assert.equal(ui.get('asset-list').children.length, 1);
+  nodes(ui.get('asset-list')).find(node => node.textContent === 'Make it a frame').listeners.click(); assert.deepEqual(order(), ['Three.@3', 'Two.', 'One.']); assert.equal(ui.get('asset-list').children.length, 0);
+  frameRow(ui, 1).remove.listeners.click(); assert.deepEqual(order(), ['Three.@3', 'One.']);
+  ui.set('mode', 'reference', 'change'); assert.equal(ui.get('frames-field').hidden, true); assert.equal(ui.get('asset-list').children.length, 2, 'the pictures stay when the storyboard is put away'); assert.equal(ui.get('pictures-to-frames').hidden, false);
+  ui.click('pictures-to-frames'); assert.equal(ui.get('mode').value, 'frames'); assert.deepEqual(order(), ['Three.@3', 'One.']);
+});
+
+test('a storyboard survives saving and reopening, pictures and all', async () => {
+  const store = library(), ui = await createStoryboard({ store }); enter(frameRow(ui, 1).start, '5', 'change'); enter(frameRow(ui, 1).begins, 'cut', 'change'); enter(frameRow(ui, 0).text, 'Rook sleeps.'); ui.set('frame-use', 'layout', 'change');
+  ui.set('project-name', 'Station'); await ui.click('project-save');
+  const fresh = await createUI({ store, available: false }); fresh.set('project-saved', fresh.get('project-saved').children.at(-1).value, 'change'); await fresh.click('project-open');
+  assert.equal(fresh.get('mode').value, 'frames'); assert.equal(fresh.get('frame-use').value, 'layout'); assert.equal(fresh.get('frame-list').children.length, 3);
+  assert.equal(frameRow(fresh, 0).text.value, 'Rook sleeps.'); assert.equal(frameRow(fresh, 1).start.value, '5'); assert.equal(frameRow(fresh, 1).begins.value, 'cut'); assert.ok(frameRow(fresh, 2).image);
+});
+
+test('ComfyUI gets node settings for exact frames, and problems are named before anything is sent', async () => {
+  const ui = await createStoryboard({ available: true, names: [] });
+  await ui.generate(); assert.match(ui.get('error-message').textContent, /Add your storyboard pictures first/); assert.equal(ui.requests.length, 0);
+  ui.set('output-format', 'storyboard', 'change'); assert.equal(ui.get('mode').value, 'frames', 'ComfyUI keeps the storyboard'); ui.set('seconds-per-chunk', '10'); ui.set('chunk-count', '2');
+  ui.get('frames-input').files = ['a.png', 'b.png'].map(picture); const adding = ui.get('frames-input').listeners.change(); await nextTask();
+  ui.get('frames-input').files = [picture('c.png')]; await ui.get('frames-input').listeners.change(); assert.equal(ui.get('frame-list').children.length, 3, 'more can be added while others are described');
+  for (let i = 0; i < 3; i++) { ui.finish(i, { error: 'No vision.' }, false); await nextTask(); await nextTask(); } await adding;
+  assert.equal(ui.requests.length, 3); assert.match(nodes(ui.get('frame-list').children[2]).map(node => node.textContent).join(' '), /No vision/);
+  ui.set('creativity', 'literal'); await ui.generate(); assert.match(ui.get('error-message').textContent, /Verbatim cannot be combined with a storyboard/); ui.set('creativity', 'faithful');
+  const generating = ui.generate(), script = '[chunk 1]\ndetailed_description:\nLook.\n[Shot 1] Rook sleeps. From 1 to 4 seconds, Rook snores.\n\n[chunk 2]\ndetailed_description:\nLook.\n[Shot 1] Rook sits. From 2 to 4 seconds, Rook waves.';
+  assert.equal(ui.requests[3].input.outputFormat, 'storyboard'); assert.equal(ui.requests[3].input.frames.length, 3);
+  ui.finish(3, { text: script, storyboardInputs: { shared_continuity: '', script }, storyboardReport: 'Times.', validation: valid }); await generating;
+  assert.match(ui.get('storyboard-frames-note').textContent, /“global time” and enter these seconds: frame 1 at 0\.00, frame 2 at 6\.40, frame 3 at 12\.90\./); assert.equal(ui.get('storyboard-frames-note').hidden, false);
+  ui.set('frame-use', 'layout', 'change'); assert.match(ui.get('frame-use-help').textContent, /not how it is drawn/);
+});
