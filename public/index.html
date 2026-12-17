@@ -63,7 +63,7 @@
               <div class="section-body">
                 <p class="field-help" id="frames-help">Add your pictures in order. Under each one, say what happens from there until the next. If that differs from the whole story above, the picture’s own text wins.</p>
                 <ol class="frame-list" id="frame-list" aria-label="Storyboard frames, in order"></ol>
-                <div class="asset-tools"><button type="button" class="small-button" id="frames-add">Add pictures</button><button type="button" class="small-button" id="frames-from-references" hidden>Use my reference pictures</button><button type="button" class="text-button" id="frames-even" hidden>Space them evenly</button></div>
+                <div class="asset-tools"><button type="button" class="small-button" id="frames-add">Add pictures</button><button type="button" class="small-button" id="frames-describe" title="Let your AI look at every picture that has no text yet and draft one" hidden>Describe with AI</button><button type="button" class="small-button" id="frames-from-references" hidden>Use my reference pictures</button><button type="button" class="text-button" id="frames-even" hidden>Space them evenly</button></div>
                 <input type="file" id="frames-input" accept="image/png,image/jpeg,image/webp" multiple hidden tabindex="-1">
                 <p class="field-status" id="frames-status" role="status" aria-live="polite" aria-atomic="true"></p>
                 <div class="field"><label for="frame-use">The pictures are</label><select id="frame-use" name="frameUse" aria-describedby="frame-use-help"><option value="exact">Finished frames, to match exactly</option><option value="layout">Sketches, to follow for framing only</option></select><p class="field-help" id="frame-use-help"></p></div>
@@ -78,7 +78,7 @@
                 <div class="asset-review banner" id="asset-review" hidden><p id="asset-review-message"></p><button class="text-button" id="asset-review-confirm" type="button">I reviewed the references</button></div>
                 <div id="asset-list" class="asset-list" role="list" aria-label="References in upload order"></div>
                 <p class="empty-note" id="asset-empty">Drop files on your brief, or add them here.</p>
-                <div class="asset-tools"><button type="button" class="small-button" id="asset-files-add">Add files</button><span class="joined"><label class="sr-only" for="asset-new-type">Type of reference</label><select id="asset-new-type"><option value="picture">Picture</option><option value="audio">Audio</option><option value="video">Video</option></select><button type="button" class="small-button" id="asset-add">Add without a file</button></span><button type="button" class="text-button" id="asset-suggest">Suggest from brief</button><button type="button" class="text-button" id="pictures-to-frames" hidden>Use the pictures as a storyboard</button></div>
+                <div class="asset-tools"><button type="button" class="small-button" id="asset-files-add">Add files</button><button type="button" class="small-button" id="assets-describe" title="Let your AI look at every file that has no description yet and draft one" hidden>Describe with AI</button><span class="joined"><label class="sr-only" for="asset-new-type">Type of reference</label><select id="asset-new-type"><option value="picture">Picture</option><option value="audio">Audio</option><option value="video">Video</option></select><button type="button" class="small-button" id="asset-add">Add without a file</button></span><button type="button" class="text-button" id="asset-suggest">Suggest from brief</button><button type="button" class="text-button" id="pictures-to-frames" hidden>Use the pictures as a storyboard</button></div>
                 <input type="file" id="asset-files-input" accept="image/png,image/jpeg,image/webp,audio/*,video/*" multiple hidden tabindex="-1">
                 <div class="card" id="asset-suggestions" hidden><h3>Guesses from your brief</h3><p id="asset-suggestions-help"></p><div id="asset-suggestions-list"></div><p id="asset-suggestions-status" role="status"></p><div class="card-actions"><button type="button" class="small-button" id="asset-suggestions-apply">Add all suggestions</button><button type="button" class="text-button" id="asset-suggestions-dismiss">Discard suggestions</button></div></div>
                 <p class="field-status" id="asset-notice" role="status" aria-live="polite" aria-atomic="true"></p>
@@ -174,7 +174,7 @@
             </div>
             <div id="timeline-warnings"></div>
             <div class="timeline-tracks" id="timeline-tracks"></div>
-            <div class="timeline-dock"><div id="timeline-inspector" hidden></div><p id="timeline-status" role="status" aria-live="polite" aria-atomic="true"></p></div>
+            <div class="timeline-dock" id="timeline-dock"><div id="timeline-inspector" hidden></div><p id="timeline-status" role="status" aria-live="polite" aria-atomic="true"></p></div>
           </section>
           <section class="checks" id="checks" aria-label="Checks">
             <div class="validation-box" id="validation-box" data-state="empty"><div class="validation-heading"><span class="validation-icon" id="validation-icon" aria-hidden="true">○</span><strong id="validation-title">Nothing to check yet</strong><button type="button" class="text-button" id="validate-button" disabled>Check format</button></div><p id="validation-description">The script is checked as soon as there is one.</p><p id="validation-repair-summary" class="validation-repair-summary" hidden></p><div id="validation-details"></div></div>
@@ -241,7 +241,7 @@
         </div>
         <p class="field-status" id="notification-sound-status" role="status" aria-live="polite"></p>
       </section>
-      <p class="field-help about"><span id="hosting-label">Prompt Studio</span> · <span id="version">v2.0.0</span> · Writes prompts. Doesn’t generate video.</p>
+      <p class="field-help about"><span id="hosting-label">Prompt Studio</span> · <span id="version">v2.0.1</span> · Writes prompts. Doesn’t generate video.</p>
     </div>
   </dialog>
 
@@ -253,7 +253,7 @@
       <section><h3>Writing styles</h3><dl><dt>Faithful</dt><dd>Your facts only, with small connecting details.</dd><dt>Enriched</dt><dd>The same events with more light, texture and camera work.</dd><dt>Fluffed up</dt><dd>Expands a short idea a lot. Uses two AI passes.</dd><dt>Verbatim</dt><dd>Your wording, only split up and timed.</dd></dl></section>
       <section><h3>Timeline</h3><dl><dt>Drag</dt><dd>Move an action by its bar, or one end to change when it starts or stops. Hold Ctrl for fine steps.</dd><dt>Type</dt><dd>Select an action to enter exact times.</dd><dt>Undo</dt><dd>Changes go straight into the script. Ctrl+Z takes them back.</dd></dl></section>
       <section><h3>Other video models</h3><p>One script works for all of them. Choose a name above the result to see it in that model’s own layout, with its limits checked. Nothing is sent to an AI for this.</p></section>
-      <section><h3>Your files</h3><dl><dt>References</dt><dd>Files stay in this browser. Only their descriptions are used, and with Ollama you can have those written for you.</dd><dt>Summarize a video</dt><dd id="video-summary-help">Turns a video of up to 2 minutes into a brief, with no fixed source-file size cap. What plays depends on your browser and device. Your Ollama vision model sees six still frames and hears nothing.</dd></dl></section>
+      <section><h3>Your files</h3><dl><dt>References</dt><dd>Files stay in this browser. Only their descriptions are used. An Ollama model that sees pictures can draft those for you.</dd><dt>Summarize a video</dt><dd id="video-summary-help">Turns a video of up to 2 minutes into a brief, with no fixed source-file size cap. What plays depends on your browser and device. Your Ollama vision model sees six still frames and hears nothing.</dd></dl></section>
       <section><h3>Shortcuts</h3><dl class="shortcuts" id="shortcut-list"></dl></section>
       <section><h3>Official guides</h3><ul class="links" id="source-links"><li><a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md" target="_blank" rel="noopener noreferrer">MiniMax H3: words and frames</a></li><li><a href="https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md" target="_blank" rel="noopener noreferrer">MiniMax H3: references</a></li><li><a href="https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-prompt-guide" target="_blank" rel="noopener noreferrer">HappyWan</a></li><li><a href="https://pixverse.ai/en/blog/pixverse-v7-prompt-guide" target="_blank" rel="noopener noreferrer">PixVerse V7</a></li><li><a href="https://docs.byteplus.com/en/docs/modelark/seedance-2-5-prompt-guide" target="_blank" rel="noopener noreferrer">Seedance 2.5</a></li></ul></section>
     </div>

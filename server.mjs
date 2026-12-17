@@ -20,7 +20,7 @@ import { prepareRepair, repairPrepared } from './repair.mjs';
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const LOCAL_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 const CLOUD_REWRITE_TIMEOUT_MS = 5 * 60 * 1000;
-export const VERSION = '2.0.0';
+export const VERSION = '2.0.1';
 export const APP_ID = 'minimax-h3-prompt-studio';
 const SOURCES = [
   { label: 'Base & keyframe guide', url: 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md' },
@@ -265,13 +265,14 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
           if (expected && raw?.connectionFingerprint !== expected) return send(409, { code: 'connection_changed', error: 'The AI connection changed. Review the refreshed connection before trying again. No model request was sent.' });
           busy = true;
           try { return send(200, await (pathname === '/api/video/summarize' ? summarizeVideo : pathname.endsWith('/describe') ? describeMediaAsset : suggestAssetsFromBrief)(raw, provider)); }
-          catch (error) { return send(400, { error: error.message }); }
+          catch (error) { return send(400, { error: error.message, ...(error.code === 'cannot_see' ? { code: error.code } : {}) }); }
           finally { busy = false; }
         }
         let input, repairRequest;
         try {
           if (pathname === '/api/repair') { repairRequest = prepareRepair(raw); input = repairRequest.input; }
-          else input = normalizeJob(raw);
+          // A pasted script can be checked before there is a brief or any reference.
+          else input = normalizeJob(raw, { check: pathname === '/api/validate' });
         }
         catch (error) { return send(400, { error: error.message }); }
         if (pathname === '/api/validate') {
@@ -281,7 +282,8 @@ export function makeServer({ provider = createProvider(), allowedHosts = [], hos
             catch (error) { return send(400, { error: error.message }); }
           }
           if (typeof text !== 'string' || text.length > 80000) return send(400, { error: 'Output must be text under 80,000 characters.' });
-          return send(200, input.creativity === 'literal' ? validateLiteralOutput(text, input) : input.outputFormat === 'storyboard' ? validateStoryboard(text, input) : validateOutput(text, input));
+          try { return send(200, input.creativity === 'literal' ? validateLiteralOutput(text, input) : input.outputFormat === 'storyboard' ? validateStoryboard(text, input) : validateOutput(text, input)); }
+          catch (error) { return send(400, { error: error.message }); }
         }
         if (busy || configuring) return send(409, { error: 'A rewrite or connection update is already running. Wait for it to finish before submitting another.' });
         const expectedConnection = connectionFingerprint(provider.settings);

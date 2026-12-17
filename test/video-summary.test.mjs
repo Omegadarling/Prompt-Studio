@@ -117,7 +117,7 @@ test('video provider rejects unsupported models, oversized requests, and truncat
   for (const info of [{}, { capabilities: ['completion'] }, { capabilities: ['vision'] }, { capabilities: ['completion', 'vision'], remote_host: 'https://cloud.example' }]) {
     let requests = 0;
     const provider = createProvider({ settings, fetchImpl: async () => { requests++; return response(info); } });
-    await assert.rejects(provider.summarizeVideo(messages), /vision|local Ollama/);
+    await assert.rejects(provider.summarizeVideo(messages), /sees? pictures|local Ollama/);
     assert.equal(requests, 1);
   }
   const provider = createProvider({ settings, fetchImpl: async () => assert.fail('Invalid requests must not contact the model') });

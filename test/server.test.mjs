@@ -571,6 +571,27 @@ test('asset suggestions use the saved connection, preserve numbered slots and sh
   assert.equal(assetCalls, 1);
 });
 
+test('a pasted script is checked without a brief, except in Verbatim, and nothing else runs without one', async (t) => {
+  const { request, provider } = await start(t), post = (path, body) => request(path, { method: 'POST', body: { ...input, prompt: ' \n', ...body } });
+  const checked = await post('/api/validate', { text: formatted }); assert.equal(checked.status, 200); assert.ok(Array.isArray(checked.data.errors));
+  assert.deepEqual(checked.data, (await request('/api/validate', { method: 'POST', body: { ...input, text: formatted } })).data);
+  for (const response of [await post('/api/validate', { text: formatted, creativity: 'literal' }), await post('/api/rewrite', {}), await post('/api/repair', { text: formatted })]) { assert.equal(response.status, 400); assert.match(response.data.error, /video idea/); }
+  const storyboard = { outputFormat: 'storyboard', storyboard: { secondsPerChunk: 10, chunkCount: 2 }, mode: 'reference', assets: [] };
+  const pasted = await post('/api/validate', { ...storyboard, storyboardInputs: { shared_continuity: '', script: '[chunk 1]\ndetailed_description:\nLook. [Shot 1] Rook stands. From 1 to 4 seconds, Rook waves.\n\n[chunk 2]\ndetailed_description:\nLook. [Shot 1] Rook sits. From 2 to 4 seconds, Rook naps.' } });
+  assert.equal(pasted.status, 200, 'nor a reference for the default ComfyUI start'); assert.ok(Array.isArray(pasted.data.errors));
+  assert.match((await post('/api/rewrite', { ...storyboard, prompt: 'Rook naps.' })).data.error, /Describe the reference assets/);
+  assert.equal(provider.calls.complete.length, 0);
+});
+
+test('a model that cannot see pictures is named by a code, and no other code gets out', async (t) => {
+  const config = { kind: 'ollama', baseUrl: 'http://192.168.1.20:11434', model: 'synthetic' };
+  let code = 'cannot_see';
+  const { request } = await start(t, fakeProvider({ settings: config, async describeAssets() { throw Object.assign(new Error('synthetic can’t see pictures.'), { code }); } }));
+  const { connectionFingerprint } = (await request('/api/status')).data, ask = () => request('/api/assets/suggest', { method: 'POST', body: { ...input, mode: 'reference', connectionFingerprint } });
+  assert.deepEqual((await ask()).data, { error: 'synthetic can’t see pictures.', code: 'cannot_see' });
+  code = 'ECONNRESET'; assert.deepEqual(Object.keys((await ask()).data), ['error']);
+});
+
 test('media routes reject wrong origin and file paths without model inference', async (t) => {
   let assetCalls = 0;
   const { request } = await start(t, fakeProvider({ async describeAssets() { assetCalls++; } }));

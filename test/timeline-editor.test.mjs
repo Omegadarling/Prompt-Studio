@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createTimelineEditor } from '../public/timeline-editor.js';
 
 const ids = ['output-script-view', 'output-timeline-view', 'script-view-button', 'timeline-view-button', 'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status',
-  'timeline-behaviour', 'timeline-length', 'timeline-length-field', 'timeline-stretch'];
+  'timeline-behaviour', 'timeline-length', 'timeline-length-field', 'timeline-stretch', 'timeline-dock'];
 const h3 = body => `integrated_multimodal_description:\n${body}\n\noverall_soundscape:\nQuiet room tone.\n\nnon_diegetic_music:\nN/A`;
 const timed = h3('[Shot 1] A robot stands in a room. From 0 to 2 seconds, it waves. From 2 to 5 seconds, it bows.');
 const overlapping = h3('[Shot 1] Mira stands by a door. From 1 to 4 seconds, Mira opens the door. From 2 to 3 seconds, Mira (S1) says <d>[English] Ready.</d> At 4.5 seconds, the door clicks shut.');
@@ -11,7 +11,7 @@ const story = [1, 2].map(number => `[chunk ${number}]\ndetailed_description:\nNa
 
 // These are event and geometry stubs, not a browser layout or pointer fidelity test.
 function harness({ source = timed, options = { outputFormat: 'h3', duration: 5 }, frames = [] } = {}) {
-  const state = { source, options, edits: [], opened: [], undone: 0, redone: 0, shown: [], frames };
+  const state = { source, options, edits: [], opened: [], undone: 0, redone: 0, shown: [], frames, scrolled: [] };
   let document;
   const listeners = () => ({
     events: new Map(),
@@ -24,13 +24,21 @@ function harness({ source = timed, options = { outputFormat: 'h3', duration: 5 }
     },
   });
   const element = tagName => ({
-    ...listeners(), tagName, id: '', className: '', hidden: false, disabled: false, value: '', checked: false, dataset: {}, style: {}, attributes: {}, children: [], _text: '',
+    ...listeners(), tagName: tagName.toUpperCase(), id: '', className: '', hidden: false, disabled: false, value: '', checked: false, dataset: {}, style: { setProperty(name, value) { this[name] = value; } }, attributes: {}, children: [], _text: '', offsetHeight: 120,
     get textContent() { return this._text + this.children.map(child => child.textContent).join(''); },
     set textContent(value) { this._text = String(value); this.children = []; },
     setAttribute(name, value) { this.attributes[name] = String(value); },
-    append(...children) { this.children.push(...children); },
-    replaceChildren(...children) { this._text = ''; this.children = children; },
+    append(...children) { for (const child of children) child.parent = this; this.children.push(...children); },
+    replaceChildren(...children) { this._text = ''; this.children = []; this.append(...children); },
+    get isConnected() { return all().includes(this); },
+    contains(node) { return walk(this).includes(node); },
+    closest(selector) { for (let node = this; node; node = node.parent) if (selector.split(',').some(one => one.startsWith('.') ? node.className.split(' ').includes(one.slice(1)) : node.tagName === one.toUpperCase())) return node; return null; },
     focus() { document.activeElement = this; },
+    // Like a page: leaving a field enters what was typed, when the focus is already gone.
+    blur() { document.activeElement = null; if (this.value !== this.defaultValue) this.fire('change'); },
+    select() { this.selected = true; },
+    click() { if (!this.disabled) this.fire('click'); },
+    scrollIntoView(options) { state.scrolled.push([this.textContent, options.block]); },
     getBoundingClientRect() { return { left: 0, width: 500 }; },
   });
   const elements = Object.fromEntries(ids.map(id => [id, Object.assign(element('div'), { id })]));
@@ -47,7 +55,10 @@ function harness({ source = timed, options = { outputFormat: 'h3', duration: 5 }
   const ui = {
     state, document, elements, editor, get, all,
     click(id) { const item = get(id); assert.equal(item.disabled, false, `${id} should be enabled`); item.fire('click'); },
-    type(id, value, keys) { const input = get(id); assert.equal(input.disabled, false, `${id} should be enabled`); if (keys) input.fire('keydown', keys); input.value = String(value); input.fire('change'); },
+    write(id, value) { const input = get(id); assert.equal(input.disabled, false, `${id} should be enabled`); input.focus(); input.value = String(value); return input; },
+    type(id, value, keys) { const input = ui.write(id, value); if (keys) input.fire('keydown', keys); input.fire('change'); },
+    press(id, { button = 0, x = 100, y = 100 } = {}) { return document.fire('mousedown', { target: get(id), button, clientX: x, clientY: y }); },
+    release(id, { x = 100, y = 100 } = {}) { document.fire('mouseup', { target: get(id), clientX: x, clientY: y }); },
     field: name => Number(get(`timeline-beat-${name}`).value),
     select: (beat, track = 'track-1') => ui.click(`timeline-select-${track}-${beat}`),
     byClass: name => all().filter(node => node.className === name),
@@ -105,6 +116,52 @@ test('Tab moves on after a time is entered, and stays when it is refused', () =>
   ui.type('timeline-beat-end', 3.5, { key: 'Tab', shiftKey: true }); assert.equal(ui.document.activeElement.id, 'timeline-beat-start');
   ui.type('timeline-beat-end', 9, { key: 'Tab' }); assert.equal(ui.document.activeElement.id, 'timeline-beat-end');
   ui.type('timeline-beat-length', 2, { key: 'Enter' }); assert.equal(ui.document.activeElement.id, 'timeline-beat-length');
+  ui.type('timeline-beat-length', 1.5, { key: 'Tab' }); assert.equal(ui.document.activeElement.id, 'timeline-move-later', 'the last field leads on to the next button that can be used');
+  const cuts = opened({ source: h3('[Shot 1] A robot stands. From 0 to 2 seconds, it waves. [Shot 2] At 00:02.000, it turns. From 2 to 5 seconds, it bows.') });
+  cuts.type('timeline-cut-track-2', 3, { key: 'Tab' }); assert.match(cuts.state.source, /At 00:03\.000/); assert.equal(cuts.document.activeElement.id, 'timeline-select-track-2-beat-1');
+});
+
+test('a typed time goes in when something else is pressed, and the press lands where it was aimed', () => {
+  const ui = opened();
+  ui.write('timeline-beat-start', 0.5); ui.press('timeline-beat-end');
+  assert.match(ui.state.source, /From 0\.500 to 2 seconds/); assert.equal(ui.document.activeElement, ui.get('timeline-beat-end'), 'the next number goes into the field that was clicked'); assert.equal(ui.get('timeline-beat-end').selected, true);
+  ui.type('timeline-beat-end', 1.5); assert.match(ui.state.source, /From 0\.500 to 1\.500 seconds/);
+  ui.write('timeline-beat-end', 1.8); ui.press('timeline-select-track-1-beat-2'); assert.match(ui.elements['timeline-inspector'].textContent, /it waves/, 'a button acts on release');
+  ui.release('timeline-select-track-1-beat-2'); assert.match(ui.state.source, /From 0\.500 to 1\.800 seconds/); assert.match(ui.elements['timeline-inspector'].textContent, /it bows/);
+  const edits = ui.state.edits.length; ui.write('timeline-beat-end', 4); ui.press('timeline-move-earlier'); ui.release('timeline-beat-start', { x: 300 }); assert.equal(ui.state.edits.length, edits + 1, 'letting go somewhere else only enters the time');
+  ui.release('timeline-move-earlier'); assert.equal(ui.state.edits.length, edits + 1, 'and is not remembered');
+  ui.write('timeline-beat-end', 4.5); ui.press('timeline-move-earlier'); ui.release('timeline-show-text', { y: 104 }); assert.equal(ui.state.edits.length, edits + 3, 'the panel may have moved under a still pointer'); assert.deepEqual(ui.state.shown, []); assert.match(ui.status(), /moved earlier/);
+  ui.press('timeline-move-later'); ui.release('timeline-move-later'); assert.equal(ui.state.edits.length, edits + 3, 'without typing the page does its own clicking');
+  ui.write('timeline-beat-end', 1.5); ui.press('timeline-move-later', { button: 2 }); ui.release('timeline-move-later'); assert.equal(ui.state.edits.length, edits + 4, 'a right click only enters the time');
+});
+
+test('leaving a changed field for something outside the timeline does not pull the focus back', () => {
+  const ui = opened(), brief = { id: 'prompt' };
+  for (const [id, value] of [['timeline-beat-end', 2.5], ['timeline-beat-end', ''], ['timeline-beat-end', 99], ['timeline-length', 6]]) {
+    const field = ui.write(id, value); ui.document.activeElement = brief; field.fire('change');
+    assert.equal(ui.document.activeElement, brief, `${id} ${value}`);
+  }
+  assert.match(ui.state.source, /From 0 to 3\.000 seconds/, 'both real changes went in');
+});
+
+test('a bar can be dragged straight after typing, and a drag that cannot start leaves nothing hanging', () => {
+  const ui = opened();
+  ui.write('timeline-beat-end', 1); ui.get('timeline-move-track-1-beat-2').fire('pointerdown', { button: 0, pointerId: 1, clientX: 100 }); assert.match(ui.state.source, /From 0 to 1\.000 seconds/); assert.match(ui.elements['timeline-inspector'].textContent, /it bows/);
+  const grip = ui.get('timeline-move-track-1-beat-2'); grip.fire('pointerup', { pointerId: 1, clientX: 100 });
+  const lost = ui.get('timeline-end-track-1-beat-1'); lost.setPointerCapture = () => { throw new Error('InvalidStateError'); };
+  lost.fire('pointerdown', { button: 0, pointerId: 2, clientX: 100 }); lost.fire('pointermove', { pointerId: 2, clientX: 300 }); assert.equal(ui.field('end'), 1);
+  const edge = ui.get('timeline-end-track-1-beat-2'); edge.fire('pointerdown', { button: 0, pointerId: 3, clientX: 500 }); edge.fire('pointerup', { pointerId: 3, clientX: 400 });
+  assert.match(ui.state.source, /From 1\.000 to 4\.000 seconds/, 'the next drag works');
+});
+
+test('the chosen action stays clear of the time fields', () => {
+  const ui = opened({ source: overlapping }), last = () => ui.state.scrolled.at(-1);
+  ui.select('beat-3'); assert.match(last()[0], /the door clicks shut/); assert.equal(last()[1], 'nearest'); assert.equal(ui.elements['output-timeline-view'].style['--dock'], '120px');
+  ui.get('timeline-select-track-1-beat-3').fire('keydown', { key: 'ArrowUp' }); assert.match(last()[0], /Ready/);
+  const seen = ui.state.scrolled.length, edge = ui.get('timeline-end-track-1-beat-1');
+  edge.fire('pointerdown', { button: 0, pointerId: 1, clientX: 100 }); edge.fire('pointermove', { pointerId: 1, clientX: 160 }); assert.equal(ui.state.scrolled.length, seen, 'nothing scrolls during a drag');
+  edge.fire('pointerup', { pointerId: 1, clientX: 160 }); assert.match(last()[0], /opens the door/);
+  ui.editor.refresh(); const quiet = ui.state.scrolled.length; ui.editor.refresh(); assert.equal(ui.state.scrolled.length, quiet, 'nor when the script is only read again');
 });
 
 test('an action moves as a whole when its start passes its end, and a moment has one time', () => {

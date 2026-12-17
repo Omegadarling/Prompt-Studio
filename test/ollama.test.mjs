@@ -87,6 +87,13 @@ test('status only lists tags, reports installed models, and never loads a model'
   assert.ok(calls[0].options.signal instanceof AbortSignal);
 });
 
+test('status passes on which models can see pictures, and says nothing when Ollama does not', async () => {
+  const status = models => createProvider({ settings, fetchImpl: async () => response({ models }) }).status();
+  const known = await status([{ name: 'qwen3.5:latest', capabilities: ['completion', 'vision'] }, { name: 'text-only:latest', capabilities: ['completion'] }, { name: 'older:latest' }, { name: 'far:latest', remote_host: 'https://cloud.example', capabilities: ['vision'] }]);
+  assert.deepEqual(known.seesPictures, { 'qwen3.5:latest': true, 'text-only:latest': false }); assert.deepEqual(known.models, ['qwen3.5:latest', 'text-only:latest', 'older:latest']);
+  assert.equal('seesPictures' in await status([{ name: 'qwen3.5:latest' }]), false);
+});
+
 test('status distinguishes missing models, unreachable servers and wrong endpoint responses', async () => {
   for (const fetchImpl of [async () => response({ models: [] }), async () => { throw new Error('private internal failure'); }, async () => response({ notModels: [] }), async () => response({ error: 'private details' }, 500)]) {
     const result = await createProvider({ settings, fetchImpl }).status();
@@ -361,9 +368,11 @@ test('unsupported vision and remote models stop at metadata; OpenRouter never re
   for (const info of [{ capabilities: ['completion'] }, { capabilities: ['vision'] }, {}, { capabilities: ['completion', 'vision'], remote_host: 'https://cloud.example' }]) {
     const calls = [];
     const provider = createProvider({ settings, fetchImpl: async (url) => { calls.push(url); return response(info); } });
-    await assert.rejects(provider.describeAssets(visionMessages), /image support|text descriptions|local Ollama model/);
+    await assert.rejects(provider.describeAssets(visionMessages), /can’t see pictures|text descriptions|local Ollama model/);
     assert.deepEqual(calls, [`${settings.baseUrl}/api/show`]);
   }
+  const blind = createProvider({ settings, fetchImpl: async () => response({ capabilities: ['completion'] }) });
+  await assert.rejects(blind.describeAssets(visionMessages), error => error.code === 'cannot_see' && /^qwen3\.5:latest can’t see pictures\. .* No AI request was sent\.$/.test(error.message));
   const cloud = createProvider({ settings: { kind: 'openrouter' }, env: { OPENROUTER_API_KEY: 'unused' }, fetchImpl: async () => assert.fail('must not send cloud requests') });
   await assert.rejects(cloud.describeAssets(visionMessages), /no cloud request was sent/);
 });

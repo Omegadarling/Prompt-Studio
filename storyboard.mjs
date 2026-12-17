@@ -6,14 +6,14 @@ import { frameReport, frameEditRules, frameWarnings } from './storyboard-frames.
 export const STORYBOARD_FIELDS = ['subject_definitions', 'summary', 'retention_analysis', 'detailed_description', 'overall_soundscape', 'non_diegetic_music'];
 export { storyboardPlan, jobPlan } from './storyboard-plan.mjs';
 
-export function normalizeJob(raw) {
+export function normalizeJob(raw, options) {
   if (raw?.outputFormat !== undefined && !['h3', 'storyboard'].includes(raw.outputFormat)) throw new Error('Choose H3 prompt or ComfyUI Storyboard Director output.');
-  if (raw?.outputFormat !== 'storyboard') return normalizeInput(raw);
+  if (raw?.outputFormat !== 'storyboard') return normalizeInput(raw, options);
   if (raw.storyboard !== undefined && (!raw.storyboard || typeof raw.storyboard !== 'object' || Array.isArray(raw.storyboard))) throw new Error('Storyboard settings must contain secondsPerChunk and chunkCount.');
   const plan = storyboardPlan(raw.storyboard);
   // Frames are timed on the whole video's clock, so they are placed before the single chunk is checked.
   const frames = normalizeFrames(raw.frames, plan.duration, plan.chunks.slice(1).map(chunk => chunk.globalStart));
-  const input = normalizeInput({ ...raw, frames, mode: 'reference', duration: plan.frames / FPS });
+  const input = normalizeInput({ ...raw, frames, mode: 'reference', duration: plan.frames / FPS }, options);
   if (input.assets?.some(a => a.type !== 'picture') || /<(?:Audio|Video)\s+\d+>|\b(?:Audio|Video)\s*\d+\s*:/i.test(input.referenceNotes)) throw new Error('This storyboard preset connects global Picture references. Use picture assets here; audio/video references require separate connections in ComfyUI.');
   if ((input.assets?.length ?? new Set([...input.referenceNotes.matchAll(/(?:Picture|Image)\s*(\d+)/gi)].map(m => Number(m[1]))).size) > 9 || /(?:Picture|Image)\s*(?:[1-9]\d+)/i.test(input.referenceNotes)) throw new Error('This storyboard workflow supports at most 9 global picture references.');
   return { ...input, outputFormat: 'storyboard', storyboard: { secondsPerChunk: plan.secondsPerChunk, chunkCount: plan.chunkCount } };

@@ -20,6 +20,7 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
   let lengthIsGuess = false;
   let selected = null;
   let drag = null;
+  let landing = null;
   let controls = [];
   let parts = new Map();
   let fields = new Map();
@@ -105,6 +106,38 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     opened = false; model = null; clear(); status(''); sync(); onOpenChange(false);
   }
 
+  // The time fields stay at the bottom of the view, on top of whatever is there.
+  // The style sheet leaves that much room when an action is scrolled into sight.
+  function measure() { els['output-timeline-view'].style.setProperty?.('--dock', `${els['timeline-dock'].offsetHeight || 0}px`); }
+  function reveal() {
+    const row = parts.get(`${selected?.trackId}/${selected?.beatId}`)?.row;
+    if (!row || drag) return;
+    measure(); row.scrollIntoView?.({ block: 'nearest' });
+  }
+  if (globalThis.ResizeObserver) new ResizeObserver(measure).observe(els['timeline-dock']);
+  // Enter a time that was typed but not entered yet, because something else was pressed.
+  function enterTyped(pressed) {
+    const field = document.activeElement;
+    if (opened && field !== pressed && field?.type === 'number' && field.id?.startsWith('timeline-') && field.value !== field.defaultValue) field.blur();
+  }
+  // That draws the timeline again and can move it, so the press carries on with the
+  // control it was aimed at and not with whatever is under the pointer by then.
+  function press(event) {
+    const pressed = event.target?.closest?.('button,input');
+    landing = null;
+    enterTyped(event.target);
+    const now = pressed?.id && !pressed.isConnected && document.getElementById(pressed.id);
+    if (!now || event.button) return;
+    event.preventDefault();
+    now.focus({ preventScroll: true });
+    if (now.type === 'number') now.select(); else landing = { control: now, x: event.clientX, y: event.clientY };
+  }
+  function release(event) {
+    const { control, x, y } = landing ?? {};
+    landing = null;
+    if (control && (control.contains(event.target) || Math.hypot(event.clientX - x, event.clientY - y) < 8)) control.click();
+  }
+
   // Put one change into the script, then show what the script now says.
   function commit(operation, message, { focusId, key = '', label = 'Timing change' } = {}) {
     if (locked()) return false;
@@ -123,13 +156,14 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
       refresh(message);
     } else { render(); sync(); status(''); }
     if (focusId) focus(focusId);
+    if (result.beatId) reveal();
     return true;
   }
   function retime(track, beat, wanted, options = {}) {
     const done = { key: `${track.id}/${beat.id}`, label: `Retimed “${short(beat.label, 40)}”`, ...options };
     const worked = commit(() => retimeBeat(model, track.id, beat.id, wanted, options.behaviour ?? behaviour()), undefined, done);
     const { track: row, beat: now } = findSelected();
-    if (worked && now) status(`“${short(now.label, 60)}” ${now.kind === 'point' ? `now happens at ${clock(row, now.start, 3)} s` : `now runs from ${clock(row, now.start, 3)} to ${clock(row, now.end, 3)} s`}.`);
+    if (worked && now) { status(`“${short(now.label, 60)}” ${now.kind === 'point' ? `now happens at ${clock(row, now.start, 3)} s` : `now runs from ${clock(row, now.start, 3)} to ${clock(row, now.end, 3)} s`}.`); reveal(); }
     return worked;
   }
 
@@ -162,13 +196,14 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     }
   }
   function stopDrag() { drag?.stop(); }
-  function startDrag(event, track, beat, part, lane, handle) {
+  function startDrag(event, key, part) {
     if (locked() || drag || (event.button ?? 0) !== 0) return;
-    const width = lane.getBoundingClientRect().width;
+    enterTyped(event.target);
+    const held = parts.get(key), width = held?.lane.getBoundingClientRect().width;
     if (!width) return;
+    const { track, beat } = held, handle = held.handles[part];
     event.preventDefault(); event.stopPropagation();
     choose(track, beat);
-    handle.focus?.({ preventScroll: true });
     const mode = behaviour(), [start, end] = usableTimes(track, beat), limits = timeLimits(track, beat.id, part, mode), perPixel = (track.end - track.start) / width;
     const magnets = [track.start, track.end, ...track.beats.filter(other => other !== beat && other.valid).flatMap(other => [other.start, other.end])];
     let wanted = null;
@@ -186,7 +221,7 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
       if (ended.pointerId !== event.pointerId) return;
       move(ended);
       const times = wanted; stop(true);
-      if (times) retime(track, beat, times, { focusId: handle.id, key: '', behaviour: mode });
+      if (times) retime(track, beat, times, { focusId: handle.id, key: '', behaviour: mode }); else reveal();
     };
     const cancel = ended => { if (ended.pointerId === event.pointerId) stop(); };
     const escape = pressed => { if (pressed.key === 'Escape') { pressed.preventDefault(); pressed.stopPropagation?.(); stop(); } };
@@ -199,9 +234,11 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
       if (wanted && !keep) { paint(track, new Map()); status('Drag cancelled. Nothing changed.'); }
     }
     drag = { stop };
-    handle.setPointerCapture?.(event.pointerId);
+    handle.focus?.({ preventScroll: true });
     for (const [name, listener] of Object.entries(events)) handle.addEventListener(name, listener);
     document.addEventListener('keydown', escape, true);
+    // Without a hold on the pointer the bar would be left hanging, so it was only chosen.
+    try { handle.setPointerCapture?.(event.pointerId); } catch { stop(); reveal(); }
   }
   function nudge(event, track, beat, part, focusId) {
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
@@ -220,7 +257,7 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     const all = model.tracks.flatMap(row => row.beats.map(item => [row, item])), next = all[all.findIndex(([row, item]) => row.id === track.id && item.id === beat.id) + step];
     event.preventDefault();
     if (!next) return;
-    choose(...next); focus(`timeline-select-${next[0].id}-${next[1].id}`);
+    choose(...next); focus(`timeline-select-${next[0].id}-${next[1].id}`); reveal();
   }
 
   // ---- Drawing --------------------------------------------------------------
@@ -229,7 +266,7 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     const point = beat.kind === 'point', key = `${track.id}/${beat.id}`, id = `${track.id}-${beat.id}`, chosen = selected?.trackId === track.id && selected.beatId === beat.id;
     const row = node('div', 'timeline-row');
     row.dataset.selected = String(chosen); row.dataset.invalid = String(!beat.valid); row.dataset.estimated = String(beat.estimated);
-    const select = button(`timeline-select-${id}`, undefined, 'timeline-action', () => choose(track, beat), beat.label);
+    const select = button(`timeline-select-${id}`, undefined, 'timeline-action', () => { choose(track, beat); reveal(); }, beat.label);
     const flag = !beat.valid ? 'needs new times' : isRushed(beat) ? 'too fast to say' : '';
     select.setAttribute('aria-label', `${beat.label.replace(/[.!?,;:]+$/, '')}, ${point ? `at ${clock(track, beat.start)} seconds` : `${clock(track, beat.start)} to ${clock(track, beat.end)} seconds`}${flag ? `, ${flag}` : ''}. Select to edit.`);
     select.setAttribute('aria-pressed', String(chosen));
@@ -244,14 +281,14 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     else lane.style.backgroundImage = 'none';
     const bar = node('div', 'timeline-bar');
     bar.dataset.point = String(point);
-    const part = { row, select, time, bar, point };
+    const part = { track, beat, row, select, time, bar, lane, point, handles: {} };
     const name = beat.label.replace(/[.!?,;:]+$/, '');
     const handle = (kind, className, title, label) => {
       const element = button(`timeline-${kind}-${id}`, undefined, className, null, title);
       element.setAttribute('aria-label', label);
-      element.addEventListener('pointerdown', event => startDrag(event, track, beat, kind, lane, element));
+      element.addEventListener('pointerdown', event => startDrag(event, key, kind));
       element.addEventListener('keydown', event => nudge(event, track, beat, kind, element.id));
-      bar.append(element);
+      bar.append(element); part.handles[kind] = element;
     };
     handle('move', 'timeline-bar-move', 'Drag to move. Arrow keys: 0.1 s, Shift: 1 s, Ctrl: 0.01 s.', `Move ${name}. Arrow keys move it by a tenth of a second.`);
     if (!point) {
@@ -297,14 +334,10 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     heading.append(title, tools); section.append(heading);
     if (track.cut) {
       const label = node('label', 'timeline-cut', 'Cut at'), input = node('input'), { min, max } = cutLimits(model, track.id);
-      input.type = 'number'; input.step = 'any'; input.id = `timeline-cut-${track.id}`; input.value = clock(track, track.start, 3);
+      input.type = 'number'; input.step = 'any'; input.id = `timeline-cut-${track.id}`; input.defaultValue = input.value = clock(track, track.start, 3);
       input.min = clock(track, min, 3); input.max = clock(track, max, 3);
       input.title = `When this shot begins, from ${clock(track, min)} to ${clock(track, max)} s`;
-      input.addEventListener('change', () => {
-        const value = Number(input.value);
-        if (String(input.value).trim() === '' || !Number.isFinite(value)) { refresh(); status('Enter a time in seconds.', true); focus(input.id); return; }
-        commit(() => moveCut(model, track.id, value - track.offset), `${track.label} now begins at ${trim(value)} s.`, { focusId: input.id, key: `cut/${track.id}`, label: `Moved the cut to ${track.label}` });
-      });
+      onChange(input, (value, focusId) => commit(() => moveCut(model, track.id, value - track.offset), `${track.label} now begins at ${trim(value)} s.`, { focusId, key: `cut/${track.id}`, label: `Moved the cut to ${track.label}` }));
       controls.push(input); label.append(input, node('span', '', 's')); tools.append(label);
     }
     if (canSpread(track)) tools.append(button(`timeline-spread-${track.id}`, track.estimated ? 'Write these times in' : 'Space evenly', 'text-button', () => commit(() => spreadBeats(model, track.id), track.estimated ? `The estimated times for ${track.label} are now in the script.` : `${track.label} is spaced evenly, with time for each spoken line.`, { focusId: `timeline-spread-${track.id}`, label: `Spaced ${track.label} evenly` }),
@@ -323,21 +356,24 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     section.append(body);
     return section;
   }
-  // Each edit redraws the controls, so focus goes back by id. Tab moves on to the
-  // next field, as it would have without the redraw.
-  const FIELD_ORDER = ['timeline-beat-start', 'timeline-beat-end', 'timeline-beat-length'];
-  function numberField(name, text, value, limits, apply) {
-    const id = `timeline-beat-${name}`, field = node('div', 'field'), label = node('label', '', text), input = node('input');
-    input.type = 'number'; input.step = 'any'; input.id = id; input.defaultValue = value; input.value = value; input.min = limits[0]; input.max = limits[1];
-    label.setAttribute('for', id);
+  // Each edit redraws the controls, so focus goes back to a changed field by id. Tab
+  // moves on from there, as it would have without the redraw, and someone on the
+  // way to something else is left alone.
+  function onChange(input, apply) {
     let tab = 0;
     input.addEventListener('keydown', event => { tab = event.key === 'Tab' ? event.shiftKey ? -1 : 1 : 0; });
     input.addEventListener('change', () => {
-      const entered = Number(input.value);
-      if (String(input.value).trim() === '' || !Number.isFinite(entered)) { renderInspector(); sync(); status('Enter a time in seconds.', true); focus(id); return; }
-      const next = document.getElementById(FIELD_ORDER[FIELD_ORDER.indexOf(id) + tab]) ? FIELD_ORDER[FIELD_ORDER.indexOf(id) + tab] : id;
-      if (apply(entered, id) && next !== id) focus(next);
+      const step = tab, focusId = step || document.activeElement === input ? input.id : undefined, entered = Number(input.value);
+      if (String(input.value).trim() === '' || !Number.isFinite(entered)) { render(); sync(); status('Enter a time in seconds.', true); if (focusId) focus(focusId); return; }
+      if (!apply(entered, focusId) || !step) return;
+      const usable = controls.filter(control => control.isConnected !== false && !control.disabled);
+      usable[usable.findIndex(control => control.id === input.id) + step]?.focus();
     });
+  }
+  function numberField(name, text, value, limits, apply) {
+    const id = `timeline-beat-${name}`, field = node('div', 'field'), label = node('label', '', text), input = node('input');
+    input.type = 'number'; input.step = 'any'; input.id = id; input.defaultValue = value; input.value = value; input.min = limits[0]; input.max = limits[1];
+    label.setAttribute('for', id); onChange(input, apply);
     field.append(label, input); controls.push(input); fields.set(name, input);
     return field;
   }
@@ -379,7 +415,7 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
     const warnings = lengthIsGuess ? [`This script has no saved length, so the timeline uses ${trim(model.duration, 2)} s. Set Clip length if that is wrong.`, ...model.warnings] : model.warnings;
     els['timeline-warnings'].replaceChildren(...warnings.map(warning => node('p', 'timeline-note', warning)));
     els['timeline-length-field'].hidden = model.options.outputFormat === 'storyboard';
-    els['timeline-length'].value = trim(model.duration, 3);
+    els['timeline-length'].defaultValue = els['timeline-length'].value = trim(model.duration, 3);
     els['timeline-tracks'].replaceChildren(...model.tracks.map(renderTrack));
     if (!model.tracks.length) els['timeline-tracks'].append(node('p', 'timeline-note', 'There is nothing to time yet.'));
     renderInspector();
@@ -390,8 +426,10 @@ export function createTimelineEditor({ document, elements: els, getSource, getOp
   els['timeline-view-button'].addEventListener('click', open);
   els['timeline-length'].addEventListener('change', () => {
     const value = Number(els['timeline-length'].value), guess = lengthIsGuess;
-    commit(() => setClipLength(model, value, { stretch: els['timeline-stretch'].checked && !guess }), `The clip is now ${trim(value)} s long${guess || !els['timeline-stretch'].checked ? '' : ', and every time was stretched to fit'}.`, { focusId: 'timeline-length', key: 'length', label: `Clip length ${trim(value)} s` });
+    commit(() => setClipLength(model, value, { stretch: els['timeline-stretch'].checked && !guess }), `The clip is now ${trim(value)} s long${guess || !els['timeline-stretch'].checked ? '' : ', and every time was stretched to fit'}.`, { key: 'length', label: `Clip length ${trim(value)} s` });
   });
+  document.addEventListener?.('mousedown', press, true);
+  document.addEventListener?.('mouseup', release, true);
   els['output-timeline-view'].addEventListener('keydown', event => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey || locked()) return;
     const key = event.key.toLowerCase(), undo = key === 'z' && !event.shiftKey, redo = key === 'y' || key === 'z' && event.shiftKey;

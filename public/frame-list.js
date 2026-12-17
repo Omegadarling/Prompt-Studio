@@ -38,10 +38,14 @@ export function createFrameList({ document, elements: els, maxText = 6000, onSta
     head.append(node('strong', '', `Frame ${frame.number}`));
     const time = node('label', 'frame-time', 'from '), start = node('input');
     start.type = 'number'; start.min = '0'; start.step = 'any'; start.id = `frame-start-${frame.id}`; start.value = frame.start; start.disabled = busy;
-    start.placeholder = frame.time ? trim(frame.time.start) : ''; start.setAttribute('aria-label', `Start of ${name} in seconds. Empty spaces it evenly.`);
+    start.setAttribute('aria-label', `Start of ${name} in seconds. Empty spaces it evenly.`);
     start.title = 'Leave it empty to space the frames evenly';
     start.addEventListener('change', () => onStart(frame.id, start.value));
-    time.append(start, node('span', '', frame.time ? ` to ${trim(frame.time.end)} s` : ' s'));
+    // Enter sets the time. In this form it would start writing the prompt.
+    start.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) { event.preventDefault(); onStart(frame.id, start.value); } });
+    const until = node('span'), retime = now => { start.placeholder = now ? trim(now.start) : ''; until.textContent = now ? ` to ${trim(now.end)} s` : ' s'; };
+    retime(frame.time);
+    time.append(start, until);
     head.append(time);
     if (index) {
       const begins = node('select', 'frame-begins');
@@ -76,7 +80,7 @@ export function createFrameList({ document, elements: els, maxText = 6000, onSta
     aside.disabled = busy;
     side.append(picture, aside);
     row.append(grip, side, body);
-    return { id: frame.id, row, controls };
+    return { id: frame.id, row, controls, retime };
   }
 
   // ---- Dragging a row, or dropping files, onto the list ----------------------
@@ -103,6 +107,8 @@ export function createFrameList({ document, elements: els, maxText = 6000, onSta
   });
 
   return {
+    /** Show other times in the rows as they are. Someone who typed one is on the way to the next field. */
+    retime(times) { for (const [i, row] of rows.entries()) row.retime(times[i]); },
     /** Draw the frames again, keeping the keyboard where it was. */
     render(frames, { busy = false, focusId = '', control = 'text' } = {}) {
       const active = document.activeElement, focused = active?.id, selection = active?.selectionStart == null ? null : [active.selectionStart, active.selectionEnd];

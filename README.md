@@ -1,4 +1,4 @@
-# Prompt Studio — 2.0.0
+# Prompt Studio — 2.0.1
 
 Prompt Studio turns a video idea into a prompt that follows the video model maker's own guide. It writes for **MiniMax H3**, for **ComfyUI's H3 Storyboard Director**, and shows the same script in the layouts of **HappyWan**, **PixVerse V7** and **Seedance 2.5**. It writes and checks prompts. It does not generate video or run ComfyUI.
 
@@ -44,7 +44,7 @@ Choose **A storyboard: pictures in order** under **Start from**.
 
 1. **Tell the whole story** in the main box: characters, look, sound, anything that is true throughout.
 2. **Add your pictures**, all at once if you like. They line up by file name (`shot_2` before `shot_10`). Drag them to reorder.
-3. **Say what happens in each one**, from that picture until the next. Where this differs from the whole story, the picture's own text wins. It can stay empty. With an Ollama vision model, empty texts are drafted from the pictures.
+3. **Say what happens in each one**, from that picture until the next. Where this differs from the whole story, the picture's own text wins. It can stay empty. An Ollama model that sees pictures drafts the empty texts. After switching to one, use **Describe with AI**.
 4. **Set times where they matter.** Pictures are spaced evenly until you type a start. Each can **cut** or continue in the **same shot**.
 5. Say whether they are **finished frames**, which the video matches exactly, or **sketches**, which only guide the framing so that their drawing style stays out of the video.
 
@@ -121,7 +121,7 @@ Saved projects belong to this browser profile and site address. They do not auto
 
 1. Write or paste your brief, or drop a `.txt` or `.md` file on it. Pictures, video and audio dropped there become references.
 2. Choose the video model, the length, what you start from and a writing style.
-3. With references, attach files or add cards without one, and say what to take from each. With Ollama, descriptions can be drafted from the files, and **Suggest from brief** adds clearly labeled guesses. Their order is the order to upload them in.
+3. With references, attach files or add cards without one, and say what to take from each. An Ollama model that sees pictures can draft descriptions from the files; such models are marked in Settings. With any Ollama model **Suggest from brief** adds clearly labeled guesses. Their order is the order to upload them in.
 4. Open **Direction**, **Voices** or **Sound, timing and exact wording** for anything more.
 5. Generate, read the result, then copy it or save it as text.
 

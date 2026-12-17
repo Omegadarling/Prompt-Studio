@@ -33,7 +33,7 @@ const els = Object.fromEntries([
   'example-label', 'example-confirmation', 'example-cancel',
   'asset-count', 'asset-mode-help', 'asset-new-type', 'asset-add', 'asset-list',
   'asset-empty', 'asset-review', 'asset-review-message', 'asset-review-confirm', 'asset-notice',
-  'asset-files-add', 'asset-files-input', 'asset-suggest', 'asset-media-help', 'asset-suggestions',
+  'asset-files-add', 'assets-describe', 'asset-files-input', 'asset-suggest', 'asset-media-help', 'asset-suggestions',
   'asset-suggestions-help', 'asset-suggestions-list', 'asset-suggestions-apply', 'asset-suggestions-dismiss', 'asset-suggestions-status',
   'output-format', 'timing', 'timing-field', 'timing-help', 'storyboard-settings', 'seconds-per-chunk', 'chunk-count', 'duration-field',
   'output-heading', 'storyboard-paste-help', 'paste-seconds-per-chunk', 'paste-chunk-count', 'storyboard-settings-note',
@@ -47,9 +47,9 @@ const els = Object.fromEntries([
   'project-count', 'project-list-status', 'project-refresh', 'project-duplicate', 'project-delete',
   'project-delete-confirmation', 'project-delete-message', 'project-delete-confirm', 'project-delete-cancel',
   'output-script-view', 'output-timeline-view', 'script-view-button', 'timeline-view-button',
-  'timeline-tracks', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-behaviour', 'timeline-length', 'timeline-length-field', 'timeline-stretch',
+  'timeline-tracks', 'timeline-dock', 'timeline-inspector', 'timeline-warnings', 'timeline-status', 'timeline-behaviour', 'timeline-length', 'timeline-length-field', 'timeline-stretch',
   'target-model', 'target-hint', 'direction-note', 'options-note',
-  'frames-field', 'frames-note', 'frame-list', 'frames-add', 'frames-from-references', 'frames-even', 'frames-input', 'frames-status', 'frame-use', 'frame-use-help',
+  'frames-field', 'frames-note', 'frame-list', 'frames-add', 'frames-describe', 'frames-from-references', 'frames-even', 'frames-input', 'frames-status', 'frame-use', 'frame-use-help',
   'pictures-to-frames', 'storyboard-frames-note', 'prompt-label', 'project-chip-name', 'project-chip-state', 'project-new',
   'model-formats', 'h3-output', 'model-output-view', 'model-output', 'model-output-rules', 'model-output-guide', 'model-output-clips', 'model-output-notes',
   'model-output-edited', 'model-output-edited-text', 'model-output-rebuild',
@@ -171,6 +171,9 @@ let connectionKind = 'ollama';
 let connectionAddress = '';
 let installedModels = [];
 let modelListLoaded = false;
+// Whether the saved model can look at pictures: null when Ollama does not say.
+let aiSees = null;
+let modelsThatSee = new Set();
 let manualModelEntry = false;
 let hostingLabel = 'this computer';
 const providerNames = { ollama: 'Ollama', lmstudio: 'LM Studio', openrouter: 'OpenRouter', openai: 'OpenAI', anthropic: 'Anthropic' };
@@ -284,7 +287,7 @@ function markProjectChanged() {
 // Capture drafts directly: getInput() deliberately excludes inactive settings/cards.
 function snapshotProject() {
   return {
-    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '2.0.0',
+    type: PROJECT_FILE_TYPE, schemaVersion: PROJECT_SCHEMA_VERSION, appVersion: '2.0.1',
     name: els['project-name'].value.trim() || 'Untitled project',
     fields: Object.fromEntries(Object.entries(projectFields).map(([key, id]) => [key, els[id].value])),
     previousH3Mode,
@@ -304,6 +307,8 @@ function snapshotProject() {
 
 // Work in progress stops when the page closes, so it is not part of what is kept.
 const DESCRIBING = /^(?:Waiting to describe this file|Reading media and drafting a description)…$/;
+// Up to 2.0.0 every picture was marked as failed when the AI model could not see.
+const withoutBlindError = media => /does not advertise image support/.test(media.status) ? { ...media, error: false, status: '' } : media;
 const mediaDetails = () => [...assetMedia.entries()].map(([assetId, media]) => ({
   assetId, file: media.file, name: media.file.name, mimeType: media.mimeType,
   lastModified: media.file.lastModified || 0, proposal: media.proposal || '', warnings: media.warnings || '',
@@ -585,10 +590,10 @@ function restoreProject(raw, id = null, files = []) {
       const bytes = Uint8Array.from(atob(entry.data), char => char.charCodeAt(0));
       const file = new File([bytes], entry.name, { type: entry.mimeType, lastModified: entry.lastModified });
       const info = mediaType(file);
-      restoredMedia.set(entry.assetId, { ...entry, data: undefined, file, ...info, url: URL.createObjectURL(file) });
+      restoredMedia.set(entry.assetId, { ...withoutBlindError(entry), data: undefined, file, ...info, url: URL.createObjectURL(file) });
     }
     // A kept draft holds its files as they are, without the portable encoding.
-    for (const { assetId, file, ...details } of files) if (project.assets.some(asset => asset.id === assetId)) restoredMedia.set(assetId, { ...details, file, ...mediaType(file), url: URL.createObjectURL(file) });
+    for (const { assetId, file, ...details } of files) if (project.assets.some(asset => asset.id === assetId)) restoredMedia.set(assetId, { ...withoutBlindError(details), file, ...mediaType(file), url: URL.createObjectURL(file) });
   } catch (error) {
     for (const media of restoredMedia.values()) URL.revokeObjectURL(media.url);
     throw error;
@@ -811,7 +816,7 @@ function updateActions() {
   const literalDraft = els.creativity.value === 'literal';
   const literalResult = (resultCreativity ?? els.creativity.value) === 'literal';
   const aiBusy = draftBusy || Boolean(assetBusy) || Boolean(connectionBusy);
-  const assetAIReady = providerAvailable && savedConnection?.kind === 'ollama';
+  const assetAIReady = providerAvailable && savedConnection?.kind === 'ollama', summarizes = canLook('video');
   els['generate-button'].disabled = aiBusy || connectionIsDirty() || !providerAvailable || (assetReviewRequired && els.mode.value !== 't2v');
   els['input-fields'].disabled = draftBusy;
   els['rewrite-instructions'].disabled = draftBusy || literalDraft;
@@ -842,12 +847,16 @@ function updateActions() {
   els['asset-files-add'].disabled = aiBusy || assets.length >= MAX_ASSETS;
   els['frames-add'].disabled = draftBusy || Boolean(connectionBusy) || Boolean(assetBusy) && assetBusy !== 'describe' || assets.length >= MAX_ASSETS;
   for (const id of ['frames-from-references', 'frames-even', 'pictures-to-frames']) els[id].disabled = aiBusy;
+  for (const [id, list] of [['frames-describe', frameAssets()], ['assets-describe', referenceAssets()]]) {
+    els[id].hidden = !undescribed(list).length;
+    els[id].disabled = draftBusy || Boolean(connectionBusy) || Boolean(assetBusy) && assetBusy !== 'describe';
+  }
   els['asset-suggest'].disabled = aiBusy || connectionIsDirty() || !assetAIReady || !els.prompt.value.trim() || assets.length >= MAX_ASSETS;
   els['asset-suggest'].textContent = assetBusy === 'suggest' ? 'Suggesting assets…' : 'Suggest from brief';
   els['asset-files-add'].textContent = assetBusy === 'describe' ? 'Describing files…' : 'Add files';
-  els['video-summary-add'].disabled = aiBusy || validating || connectionIsDirty() || !assetAIReady;
+  els['video-summary-add'].disabled = aiBusy || validating || !summarizes;
   els['video-summary-add'].textContent = assetBusy === 'summarize' ? 'Summarizing video…' : 'Summarize a video';
-  els['video-summary-add'].title = assetAIReady ? 'Turn a video of up to 2 minutes into a brief' : 'Needs an Ollama vision model. Choose one in Settings.';
+  els['video-summary-add'].title = summarizes ? 'Turn a video of up to 2 minutes into a brief' : aiSees === false ? 'Your AI model can’t see pictures or video. Choose one that can in Settings.' : 'Needs an Ollama model that can see pictures. Choose one in Settings.';
   els['video-summary-use'].disabled = aiBusy || validating || !pendingVideoSummary;
   els['video-summary-dismiss'].disabled = aiBusy;
   els['voice-suggestions-add'].disabled = aiBusy || validating || !suggestedVideoCharacters.length;
@@ -1114,7 +1123,7 @@ const frameList = createFrameList({
 function changeFrame(id, change) {
   if (generating) return;
   assets = assets.map(asset => asset.id === id ? { ...asset, frame: { ...asset.frame, ...change } } : asset);
-  renderFrames(); markChanged();
+  renderFrames('', 'text', true); markChanged();
 }
 
 // Times belong to the place in line, so only the pictures and their texts move.
@@ -1135,7 +1144,7 @@ function usePicturesAsFrames() {
   revealSection(els['frame-list']);
 }
 
-function renderFrames(focusId, control) {
+function renderFrames(focusId, control, timesOnly = false) {
   const frames = frameAssets(), { times, problem, duration } = frameTimes(), count = frames.length;
   els['frames-field'].hidden = !isFrames();
   const loose = referenceAssets().filter(asset => asset.type === 'picture').length;
@@ -1148,6 +1157,7 @@ function renderFrames(focusId, control) {
   if (warning || els['frames-status'].dataset.state) { els['frames-status'].textContent = warning; els['frames-status'].dataset.state = warning ? 'error' : ''; }
   els['frame-use-help'].textContent = els['frame-use'].value === 'layout' ? 'The video copies where things are and how each picture is framed, not how it is drawn.'
     : isStoryboard() ? 'Each picture goes into its own H3 Storyboard Image node in ComfyUI. The times to enter there come with the result.' : 'The video shows each picture at its time, exactly as it is.';
+  if (timesOnly) { frameList.retime(times); return; }
   frameList.render(frames.map((asset, i) => {
     const media = assetMedia.get(asset.id);
     return { id: asset.id, number: i + 1, start: asset.frame.start, cut: asset.frame.cut, time: times[i], description: asset.description,
@@ -1578,7 +1588,7 @@ function useVideoSummary() {
 }
 
 async function summarizeVideoFile(file) {
-  if (!file || generating || projectBusy || assetBusy || connectionBusy || validating || connectionIsDirty() || !providerAvailable || savedConnection?.kind !== 'ollama') return;
+  if (!file || generating || projectBusy || assetBusy || connectionBusy || validating || !canLook('video')) return;
   clearError();
   let media;
   try {
@@ -1711,20 +1721,31 @@ function settleProposal(id, accept) {
   if (accept) markChanged(); else markProjectChanged();
 }
 
-// Files wait here for their turn to be looked at, so more can be added meanwhile.
-const describeQueue = [];
+// Only Ollama looks at files, and for anything but sound its model must be able to
+// see. When Ollama does not say whether it can, asking is the way to find out.
+function canLook(type) {
+  return providerAvailable && savedConnection?.kind === 'ollama' && !connectionIsDirty() && (type === 'audio' || aiSees !== false);
+}
+// Attached files that have no text yet and that the AI could write one for.
+function undescribed(list) {
+  return list.filter(({ id, type, description }) => {
+    const media = assetMedia.get(id);
+    return media && !media.proposal && !description.trim() && !DESCRIBING.test(media.status) && canLook(type);
+  });
+}
+function blindNote() {
+  return `Your AI model can’t see pictures, so these texts are yours to write.${modelsThatSee.size ? ' Models marked “sees pictures” in Settings can draft them.' : ''}`;
+}
 
+// Files are attached either way. The ones the AI can look at get a drafted text.
 async function importAssetFiles(files, targetId, { frames = false } = {}) {
   if (generating || projectBusy || assetBusy && assetBusy !== 'describe' || connectionBusy) return;
-  // Only Ollama can look at files. Without it they are attached for you to describe.
-  const describes = !connectionIsDirty() && providerAvailable && savedConnection?.kind === 'ollama';
   clearError();
   cancelExampleReplacement();
-  const mode = els.mode.value, context = { prompt: els.prompt.value, mode: serverMode(), connectionFingerprint: savedConnectionFingerprint };
   // Storyboard files are mostly numbered: frame 2 comes before frame 10.
   const ordered = Array.from(files);
   if (frames && !targetId) ordered.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  const jobs = [];
+  const added = [];
   const errors = [];
   let next = assets.slice();
   for (const file of ordered) {
@@ -1735,26 +1756,38 @@ async function importAssetFiles(files, targetId, { frames = false } = {}) {
       if (!targetId && next.length >= MAX_ASSETS) throw new Error(`You can add up to ${MAX_ASSETS} assets. ${file.name} was not added.`);
       if (!asset) { asset = { id: nextAssetId(), type: info.type, description: '', ...(frames && info.type === 'picture' ? { frame: { start: '', cut: false } } : {}) }; next.push(asset); }
       discardAssetMedia(asset.id);
-      const media = { file, ...info, url: URL.createObjectURL(file), status: describes ? 'Waiting to describe this file…' : '', proposal: '', error: false, edited: false };
-      assetMedia.set(asset.id, media);
-      jobs.push({ id: asset.id, media, initialDescription: asset.description });
+      assetMedia.set(asset.id, { file, ...info, url: URL.createObjectURL(file), status: '', proposal: '', error: false, edited: false });
+      added.push(asset);
     } catch (error) { errors.push(error.message); }
   }
-  if (!jobs.length) { if (errors.length) showError(errors.join(' ')); return; }
+  if (!added.length) { if (errors.length) showError(errors.join(' ')); return; }
   next = inOrder(next);
-  if (!describes) {
-    applyAssetChange(next, frames ? `${targetId ? 'Picture replaced' : jobs.length === 1 ? 'Picture added' : `${jobs.length} pictures added`}. Say what happens ${jobs.length === 1 ? 'in it' : 'in each one'}.` : `${jobs.length === 1 ? 'File added' : `${jobs.length} files added`}. Describe what ${jobs.length === 1 ? 'it shows' : 'each one shows'} and what to take from it.`, jobs[0].id);
-    if (errors.length) showError(errors.join(' '));
-    return;
+  const one = added.length === 1, looks = added.filter(asset => canLook(asset.type)), blind = looks.length < added.length && aiSees === false;
+  const what = frames ? targetId ? 'Picture replaced.' : one ? 'Picture added.' : `${added.length} pictures added.` : one ? 'File added.' : `${added.length} files added.`;
+  if (looks.length) {
+    if (blind) describeNote = blindNote();
+    return describeWithAI(looks, notice => { applyAssetChange(next, `${what} ${notice}`, added[0].id); if (errors.length) showError(errors.join(' ')); });
   }
-  describeQueue.push(...jobs.map(job => ({ ...job, context, mode })));
+  applyAssetChange(next, `${what} ${frames ? `Say what happens ${one ? 'in it' : 'in each one'}.` : `Describe what ${one ? 'it shows' : 'each one shows'} and what to take from it.`}${blind ? ` ${blindNote()}` : ''}`, added[0].id);
+  if (errors.length) showError(errors.join(' '));
+}
+
+// Files wait here for their turn to be looked at, so more can be added meanwhile.
+const describeQueue = [];
+const DRAFTING = 'Drafting the texts one by one; you can already write.';
+let describeNote = '';
+async function describeWithAI(list, show) {
+  const mode = els.mode.value, context = { prompt: els.prompt.value, mode: serverMode(), connectionFingerprint: savedConnectionFingerprint };
+  for (const { id, description } of list) {
+    const media = assetMedia.get(id);
+    Object.assign(media, { status: 'Waiting to describe this file…', error: false, edited: false });
+    describeQueue.push({ id, media, initialDescription: description, context, mode });
+  }
   const working = assetBusy === 'describe';
   assetBusy = 'describe';
-  applyAssetChange(next, 'Files added. Drafting descriptions one at a time; you can still edit the cards.');
-  if (frames) els['frames-status'].textContent = 'Pictures added. Your AI is looking at them one by one; you can already write.';
-  if (errors.length) showError(errors.join(' '));
+  show(DRAFTING);
   if (working) return;
-  let refreshConnection = false;
+  let refreshConnection = false, described = 0, failed = 0;
   try {
     while (describeQueue.length) {
       const { id, media, initialDescription, context, mode } = describeQueue.shift();
@@ -1782,23 +1815,37 @@ async function importAssetFiles(files, targetId, { frames = false } = {}) {
           media.proposal = result.description.trim();
           media.status = `Your wording was kept. Review this proposed description before using it. ${media.warnings}`.trim();
         }
+        described += 1;
       } catch (error) {
         if (assetMedia.get(id) !== media) continue;
+        if (error.code === 'cannot_see') {
+          // It is the model, not these files, so the rest need not be tried.
+          aiSees = false; describeNote = blindNote();
+          for (const job of [{ media }, ...describeQueue]) if (!canLook(job.media.type)) job.media.status = '';
+          describeQueue.splice(0, Infinity, ...describeQueue.filter(job => job.media.status));
+          renderAssets();
+          continue;
+        }
+        failed += 1;
         media.error = true;
-        media.status = `${error.message} Your existing description has been kept.`;
+        media.status = `${error.message}${assets.find((item) => item.id === id)?.description.trim() ? ' Your own text was kept.' : ''}`;
         refreshConnection ||= error.code === 'connection_changed';
       }
       renderAssets();
       if (refreshConnection) {
-        for (const job of describeQueue.splice(0)) { job.media.error = true; job.media.status = 'Connection changed. Choose Try describing again after checking the connection.'; }
+        for (const job of describeQueue.splice(0)) { failed += 1; job.media.error = true; job.media.status = 'Not described: the AI connection changed.'; }
         renderAssets();
         break;
       }
     }
   } finally {
     assetBusy = ''; renderAssets(); updateActions();
-    if (isFrames() && frameAssets().length && !els['frames-status'].dataset.state) els['frames-status'].textContent = '';
-    announce('Your AI has looked at the files. Check what it wrote.');
+    for (const id of ['frames-status', 'asset-notice']) if (els[id].textContent.endsWith(DRAFTING)) els[id].textContent = '';
+    const place = els[isFrames() ? 'frames-status' : 'asset-notice'];
+    if (describeNote && !place.dataset.state) place.textContent = describeNote;
+    describeNote = '';
+    const all = described + failed;
+    if (all) announce(!failed ? 'Your AI has described the files. Check what it wrote.' : described ? `Your AI described ${described} of ${all} files. The others say why not.` : `Your AI could not describe ${all === 1 ? 'the file' : 'the files'}. You can write ${all === 1 ? 'the text' : 'the texts'} yourself.`);
     if (refreshConnection) await loadStatus();
   }
 }
@@ -2090,7 +2137,7 @@ function updateConnectionHints() {
       ? 'OpenRouter sends your brief to a cloud model and uses paid API credits. Your key is saved on the app server and stays out of saved projects.'
       : `${label} receives your brief and asset descriptions. Generation uses your API account and may incur charges. Refresh models only reads the models available to your key.`;
   els['connection-model-help'].textContent = isOllama
-    ? 'Choose an installed model from this Ollama node. Refresh models reads its current list without generating anything. Save connection activates your choice.'
+    ? 'Choose an installed model from this Ollama node. One that sees pictures can also describe your files. Refresh models reads the current list without generating anything. Save connection activates your choice.'
     : isLMStudio
       ? 'Refresh models reads the available model IDs from this LM Studio node without generating anything. Choose a model, then Save connection. Manual model IDs are also supported.'
     : kind === 'openrouter'
@@ -2135,7 +2182,7 @@ function updateModelPicker() {
     const isAlias = kind === 'ollama' && installedModels.some(name => canonicalModelName(name) === canonicalModelName(current));
     append(current, `${current} (${isAlias || !modelListLoaded ? 'current selection' : ['ollama', 'lmstudio'].includes(kind) ? 'not in this node’s list' : 'not in the available list'})`);
   }
-  for (const name of installedModels) append(name, name);
+  for (const name of installedModels) append(name, modelsThatSee.has(name) ? `${name} · sees pictures` : name);
   // Assign only after all native options exist; never implicitly choose the first model.
   select.value = manual ? '' : current;
   select.hidden = !usesPicker;
@@ -2154,6 +2201,7 @@ function setModelChoices(provider) {
     .map(item => typeof item === 'string' ? item : item?.name || item?.model || item?.id)
     .filter(name => typeof name === 'string' && name.trim() && name.length <= 200))].sort((a, b) => a.localeCompare(b));
   modelListLoaded = Boolean(provider?.modelsLoaded || installedModels.length);
+  modelsThatSee = new Set(Object.entries(provider?.seesPictures ?? {}).filter(([, sees]) => sees === true).map(([name]) => name));
   updateModelPicker();
 }
 
@@ -2167,6 +2215,8 @@ function displayProvider(provider) {
   const kind = savedConnection?.kind || provider?.kind || 'ollama';
   const label = providerNames[kind] || provider?.label || 'AI provider';
   const model = provider?.model || savedConnection?.model || 'the configured model';
+  const listed = kind === 'ollama' && Object.keys(provider?.seesPictures ?? {}).find(name => canonicalModelName(name) === canonicalModelName(model));
+  aiSees = listed ? provider.seesPictures[listed] === true : null;
   els.connection.dataset.state = providerAvailable ? 'ready' : 'error';
   els['connection-message'].textContent = providerAvailable
     ? kind === 'ollama'
@@ -2178,7 +2228,7 @@ function displayProvider(provider) {
   els['connection-summary'].textContent = `${label} · ${model}`;
   els['connection-banner'].hidden = providerAvailable;
   els['connection-banner-text'].textContent = provider?.error || 'Choose the AI that writes your prompts.';
-  els['asset-media-help'].textContent = kind === 'ollama' ? mediaHelp : `Automatic asset drafting requires Ollama. You can still add and edit cards manually with ${label}. No media files are sent to ${label}.`;
+  els['asset-media-help'].textContent = kind === 'ollama' ? `${aiSees === false ? `${model} can’t see pictures or video, so describe those yourself. ` : ''}${mediaHelp}` : `Automatic asset drafting requires Ollama. You can still add and edit cards manually with ${label}. No media files are sent to ${label}.`;
   els['connection-retry'].hidden = providerAvailable;
 }
 
@@ -2826,6 +2876,11 @@ els['frames-input'].addEventListener('change', () => {
   const files = Array.from(els['frames-input'].files || []);
   els['frames-input'].value = '';
   return importAssetFiles(files, null, { frames: true });
+});
+for (const [id, list] of [['frames-describe', frameAssets], ['assets-describe', referenceAssets]]) els[id].addEventListener('click', () => {
+  if (els[id].disabled || !undescribed(list()).length) return;
+  clearError();
+  return describeWithAI(undescribed(list()), notice => { renderAssets(); updateActions(); const place = els[id === 'frames-describe' ? 'frames-status' : 'asset-notice']; if (!place.dataset.state) place.textContent = notice; });
 });
 els['frames-even'].addEventListener('click', () => {
   if (generating) return;

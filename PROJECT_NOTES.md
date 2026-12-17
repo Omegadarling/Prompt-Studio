@@ -1,6 +1,6 @@
 # Prompt Studio — project notes
 
-Version 2.0.0. Read this file before editing or adding features. If `LOCAL_NOTES.md` is present, read it for private deployment history and machine-specific decisions. Keep that file, runtime state, credentials, personal launchers, and deployment receipts out of the public repository.
+Version 2.0.1. Read this file before editing or adding features. If `LOCAL_NOTES.md` is present, read it for private deployment history and machine-specific decisions. Keep that file, runtime state, credentials, personal launchers, and deployment receipts out of the public repository.
 
 ## Workspace redesign (2.0.0)
 
@@ -26,6 +26,22 @@ Version 2.0.0. Read this file before editing or adding features. If `LOCAL_NOTES
 - The parser reads At/From/Between cues, dashes, `s`/`sec`, clock times and "2-second mark", and works without shot labels, H3 headings or matching chunk settings. Sentences that hold throughout ("No subtitles.") are notes, not actions.
 - If the output changed since it was read, an edit is refused and the timeline is read again. It never writes over newer text.
 - `test/timeline.test.mjs` has a randomised test. After changing the parser run it longer: `TIMELINE_ROUNDS=20000 TIMELINE_SEED=7 node --test test/timeline.test.mjs`.
+
+## Typing a time, then pressing something else (2.0.1)
+
+- Every timeline edit draws the timeline again. Leaving a number field enters what was typed, so the control being pressed at that moment was replaced under the pointer. In 2.0.0 a typed start followed by a click into End kept the cursor in Start, and the next number went there. Clicks were lost, and a drag that began this way blocked every later one.
+- `press` and `release` in `timeline-editor.js` enter the typed time first and then carry on with the control the press was aimed at, by id. They do not go by position, because the panel grows by a line when the status appears. They use mouse events, which a tap also produces; `startDrag` does the same on `pointerdown`.
+- A change only puts the focus back into its field when the person is still there (`onChange`). Set `defaultValue` together with `value` on these inputs, since that is how unfinished typing is recognised.
+- `reveal` keeps the chosen action clear of the time fields. The style sheet leaves `--dock` as scroll margin, so tabbing works too. Nothing scrolls during a drag.
+- Typing a storyboard picture's time had the same fault. `frameList.retime` shows new times in the rows as they are. Enter only sets the time there.
+- Any control that redraws its surroundings on `change` needs the same care. The stubs in `timeline-editor.test.mjs` now fire `change` after the focus has gone, as browsers do. They cannot replace trying it with a real mouse: random use in Chrome failed in 112 of 150 steps on 2.0.0 and in none after the fix.
+
+## Pictures and models that cannot see (2.0.1)
+
+- Ollama's model list says what each model can do. `status()` passes it on as `seesPictures`, the page keeps it as `aiSees` (null when Ollama does not say), and `canLook(type)` decides whether a file is sent to be described. Sound is transcribed without the model, so it never depends on this.
+- With a model that cannot see, files are attached without an error and one line says why no texts were drafted. If that only turns out on the first request, the error code `cannot_see` ends the queue quietly.
+- Describe with AI drafts every empty text once a model that can see is chosen. The model list marks those with "sees pictures".
+- A pasted script can be checked before there is a brief or a reference (`normalizeInput(raw, { check: true })`, which `validateOutput` always uses). Verbatim still needs a brief, because it is checked against it. Generating and fixing need both, as before.
 
 ## Other video models (2.0.0)
 

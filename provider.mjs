@@ -319,6 +319,11 @@ function contextEstimate(messages) {
   return Math.ceil(latinCharacters / 3) + otherCharacters * 2 + messages.length * 16;
 }
 
+// The page knows this one by its code: it is about the model, not about the file.
+function cannotSee(model, instead) {
+  return Object.assign(new Error(`${model} can’t see pictures. Choose a model that can in Settings, or ${instead}. No AI request was sent.`), { code: 'cannot_see' });
+}
+
 function createOllamaProvider({ settings, fetchImpl, lookupImpl }) {
   const { model, baseUrl } = settings;
   const endpoint = new URL(baseUrl);
@@ -361,7 +366,10 @@ function createOllamaProvider({ settings, fetchImpl, lookupImpl }) {
         const localModels = allModels.filter((item) => !item.remote_host && !item.remote_model && !cloudModel(item.name || item.model));
         const models = [...new Set(localModels.map((item) => item.name || item.model))];
         const available = models.some((name) => canonicalModel(name) === canonicalModel(model));
-        return { available, label: 'Ollama', model, baseUrl, models,
+        // Newer Ollama versions say what each model can do. The page uses it to offer
+        // picture descriptions only when the chosen model can look at pictures.
+        const seesPictures = Object.fromEntries(localModels.filter((item) => Array.isArray(item.capabilities)).map((item) => [item.name || item.model, item.capabilities.includes('vision')]));
+        return { available, label: 'Ollama', model, baseUrl, models, ...(Object.keys(seesPictures).length ? { seesPictures } : {}),
           ...(!available ? { error: `Model ${model} is not installed as a local model on this Ollama server. Choose an installed model or download it on that server.` } : {}) };
       } catch (error) { return { available: false, label: 'Ollama', model, baseUrl, models: [], error: error.message }; }
     },
@@ -396,7 +404,7 @@ function createOllamaProvider({ settings, fetchImpl, lookupImpl }) {
       if (info.remote_host || info.remote_model) throw new Error('Choose a downloaded local Ollama model for asset descriptions. Uploaded media will not be sent to a cloud model.');
       if (!Array.isArray(info.capabilities) || !info.capabilities.includes('completion')) throw new Error('Ollama could not confirm that this model supports text descriptions. Choose an installed completion model.');
       if (prepared.imageCount && !info.capabilities.includes('vision')) {
-        throw new Error(`Model ${model} does not advertise image support. Choose an installed vision model to describe uploaded pictures or sampled video frames.`);
+        throw cannotSee(model, 'describe it yourself');
       }
       const remaining = deadline - Date.now();
       if (remaining < 1) throw new Error('The asset-description time budget ended while checking the model. No generation request was sent.');
@@ -430,9 +438,8 @@ function createOllamaProvider({ settings, fetchImpl, lookupImpl }) {
       }
       const info = await request('/api/show', { model }, Math.max(1, Math.min(8000, deadline - Date.now())));
       if (info.remote_host || info.remote_model) throw new Error('Choose a downloaded local Ollama model for video summaries. No cloud request was sent.');
-      if (!Array.isArray(info.capabilities) || !info.capabilities.includes('completion') || !info.capabilities.includes('vision')) {
-        throw new Error(`Model ${model} does not advertise both vision and text support. Choose an installed vision model to summarize your video.`);
-      }
+      if (!Array.isArray(info.capabilities) || !info.capabilities.includes('completion')) throw new Error('Ollama could not confirm that this model can summarize a video. Choose an installed model that sees pictures. No AI request was sent.');
+      if (!info.capabilities.includes('vision')) throw cannotSee(model, 'describe the video yourself');
       const remaining = deadline - Date.now();
       if (remaining < 1) throw new Error('The video-summary time budget ended while checking the model. No generation request was sent.');
       const result = await request('/api/chat', { model, messages: prepared, stream: false, think: false, format: VIDEO_SUMMARY_SCHEMA,

@@ -30,8 +30,12 @@ function choiceField(raw, key, choices, fallback) {
   return value;
 }
 
-/** Validate user input without guessing missing reference assets or rewriting their text. */
-export function normalizeInput(raw) {
+/**
+ * Validate user input without guessing missing reference assets or rewriting their text.
+ * Checking a finished script needs neither a brief nor described references, except in
+ * Verbatim, which is checked against the brief.
+ */
+export function normalizeInput(raw, { check = false } = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Please provide a prompt and its settings.');
   const input = {
     prompt: stringField(raw, 'prompt', 16000),
@@ -49,7 +53,7 @@ export function normalizeInput(raw) {
   // A storyboard job has already timed its frames over all of its chunks.
   const frames = raw.outputFormat === 'storyboard' ? raw.frames ?? [] : normalizeFrames(raw.frames, input.duration);
   if (!input.prompt && frames.some(frame => frame.description)) input.prompt = 'Tell the story of the storyboard frames, in their order.';
-  if (!input.prompt) throw new Error('Paste a video idea before formatting it.');
+  if (!input.prompt && !(check && input.creativity !== 'literal')) throw new Error('Paste a video idea before formatting it.');
   if (input.creativity === 'literal') {
     // The literal compiler copies source slices; preserve whitespace between
     // and around them after the same browser-compatible newline normalization.
@@ -84,7 +88,7 @@ export function normalizeInput(raw) {
       }
     }
   }
-  if (input.mode === 'reference' && !input.referenceNotes && !frames.length) {
+  if (input.mode === 'reference' && !input.referenceNotes && !frames.length && !check) {
     throw new Error('Describe the reference assets and what each one should control before using full-reference mode.');
   }
   return input;
@@ -375,7 +379,7 @@ function checkReferences(fields, input, errors, warnings, reviewNotes) {
 
 /** Check mechanical guide compliance. Passing does not prove semantic or model fidelity. */
 export function validateOutput(text, raw) {
-  const input = normalizeInput(raw);
+  const input = normalizeInput(raw, { check: true });
   const errors = [];
   const warnings = [];
   const reviewNotes = [];

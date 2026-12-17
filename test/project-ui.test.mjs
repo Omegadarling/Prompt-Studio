@@ -59,7 +59,7 @@ function browser() {
 }
 const tabStorage = (values = new Map()) => ({ values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) });
 
-async function createUI({ store = library(), available = true, videoDuration = 10, videoFailure = false, collapsible = false, shared = null, tab = null } = {}) {
+async function createUI({ store = library(), available = true, seesPictures, videoDuration = 10, videoFailure = false, collapsible = false, shared = null, tab = null } = {}) {
   // Spy on successful app actions without pretending to verify real audio playback.
   const sounds = { selected: { completion: 'none', error: 'none', repair: 'none' }, volume: 100, calls: 0, completed: [], previews: [] };
   const createCompletionSounds = () => ({
@@ -147,7 +147,7 @@ async function createUI({ store = library(), available = true, videoDuration = 1
     createImageBitmap: async () => ({ width: 2, height: 2, close() {} }),
     setTimeout(fn, ms) { const timer = setTimeout(fn, ms); timer.unref(); return timer; },
     fetch: async (path, options) => {
-      if (path === '/api/status?refresh=1') return response({ version: '1.7.0', connectionFingerprint: 'private-fingerprint', hosting: { label: 'Fixture' }, settings: { kind: 'ollama', baseUrl: 'http://private-provider.invalid:11434', model: 'fixture-model' }, provider: { available, model: 'fixture-model', error: available ? '' : 'Offline' } });
+      if (path === '/api/status?refresh=1') return response({ version: '1.7.0', connectionFingerprint: 'private-fingerprint', hosting: { label: 'Fixture' }, settings: { kind: 'ollama', baseUrl: 'http://private-provider.invalid:11434', model: 'fixture-model' }, provider: { available, model: 'fixture-model', error: available ? '' : 'Offline', models: Object.keys(seesPictures ?? {}), seesPictures } });
       return new Promise(resolve => requests.push({ path, input: JSON.parse(options.body), resolve }));
     },
   });
@@ -1305,6 +1305,59 @@ test('frames keep their times in place when the pictures change order, and move 
   frameRow(ui, 1).remove.listeners.click(); assert.deepEqual(order(), ['Three.@3', 'One.']);
   ui.set('mode', 'reference', 'change'); assert.equal(ui.get('frames-field').hidden, true); assert.equal(ui.get('asset-list').children.length, 2, 'the pictures stay when the storyboard is put away'); assert.equal(ui.get('pictures-to-frames').hidden, false);
   ui.click('pictures-to-frames'); assert.equal(ui.get('mode').value, 'frames'); assert.deepEqual(order(), ['Three.@3', 'One.']);
+});
+
+test('typing a picture’s time leaves the rows in place, so the next click lands, and Enter only sets the time', async () => {
+  const ui = await createStoryboard(), rows = [...ui.get('frame-list').children];
+  enter(frameRow(ui, 1).start, '3', 'change'); enter(frameRow(ui, 1).begins, 'cut', 'change');
+  assert.deepEqual(ui.get('frame-list').children, rows); assert.equal(frameRow(ui, 2).start.placeholder, '7.5'); assert.match(nodes(rows[0]).map(node => node.textContent).join(' '), / to 3 s/); assert.equal(ui.get('frames-even').hidden, false);
+  let stopped = 0; const key = { key: 'Enter', preventDefault() { stopped++; } };
+  frameRow(ui, 2).start.value = '8'; frameRow(ui, 2).start.listeners.keydown(key); assert.equal(stopped, 1, 'the form is not sent'); assert.match(nodes(rows[1]).map(node => node.textContent).join(' '), / to 8 s/);
+  frameRow(ui, 2).start.listeners.keydown({ ...key, ctrlKey: true }); assert.equal(stopped, 1, 'Ctrl+Enter still generates');
+});
+
+const describeRequests = ui => ui.requests.filter(request => request.path === '/api/assets/describe');
+const statuses = ui => nodes(ui.get('frame-list')).filter(node => node.className === 'asset-media-status').map(node => [node.textContent, node.dataset.state]);
+
+test('pictures are added without a fuss when the AI cannot see them', async () => {
+  const ui = await createStoryboard({ available: true, seesPictures: { 'fixture-model': false, 'eyes:latest': true } });
+  assert.equal(ui.requests.length, 0, 'nothing is asked of it'); assert.deepEqual(statuses(ui), []); assert.equal(ui.get('error-message').hidden, true);
+  assert.equal(ui.get('frames-status').textContent, '3 pictures added. Say what happens in each one. Your AI model can’t see pictures, so these texts are yours to write. Models marked “sees pictures” in Settings can draft them.');
+  assert.equal(ui.get('frames-describe').hidden, true); assert.equal(ui.get('generate-button').disabled, false);
+  assert.equal(ui.get('video-summary-add').disabled, true); assert.match(ui.get('video-summary-add').title, /can’t see pictures or video/); assert.match(ui.get('asset-media-help').textContent, /^fixture-model can’t see pictures or video/);
+  assert.deepEqual(ui.get('connection-model-select').children.map(option => option.textContent).filter(text => /fixture|eyes/.test(text)), ['eyes:latest · sees pictures', 'fixture-model']);
+  // A model that can see takes over: one click drafts what is still empty.
+  enter(frameRow(ui, 1).text, 'My own words.');
+  ui.set('connection-model-select', 'eyes:latest', 'change'); const saving = ui.get('connection-form').listeners.submit({ preventDefault() {} });
+  ui.finish(0, { settings: { kind: 'ollama', baseUrl: 'http://private-provider.invalid:11434', model: 'eyes:latest' }, connectionFingerprint: 'other', provider: { available: true, model: 'eyes:latest', models: ['eyes:latest', 'fixture-model'], seesPictures: { 'fixture-model': false, 'eyes:latest': true } } }); await saving;
+  assert.equal(ui.get('frames-describe').hidden, false); const describing = ui.click('frames-describe'); await nextTask();
+  assert.equal(ui.get('frames-describe').hidden, true); assert.match(ui.get('frames-status').textContent, /one by one/);
+  ui.finish(1, { description: 'A bench.', warnings: [] }); await nextTask(); await nextTask(); ui.finish(2, { description: 'A door.', warnings: [] }); await describing;
+  assert.deepEqual([0, 1, 2].map(i => frameRow(ui, i).text.value), ['A bench.', 'My own words.', 'A door.']); assert.equal(describeRequests(ui).length, 2); assert.equal(describeRequests(ui)[0].input.connectionFingerprint, 'other');
+  assert.equal(ui.get('frames-status').textContent, ''); assert.match(ui.get('feedback').textContent, /has described the files/); assert.equal(ui.get('frames-describe').hidden, true);
+});
+
+test('an AI that turns out not to see is asked only once', async () => {
+  const ui = await createUI(); ui.set('prompt', 'Rook wakes.'); ui.set('mode', 'reference', 'change');
+  ui.get('asset-files-input').files = [picture('a.png'), picture('b.png')]; const adding = ui.get('asset-files-input').listeners.change(); await nextTask();
+  ui.finish(0, { error: 'fixture-model can’t see pictures.', code: 'cannot_see' }, false); await adding;
+  assert.equal(describeRequests(ui).length, 1); assert.equal(ui.get('asset-notice').textContent, 'Your AI model can’t see pictures, so these texts are yours to write.');
+  assert.ok(!nodes(ui.get('asset-list')).some(node => node.dataset.state === 'error' && node.textContent)); assert.ok(!nodes(ui.get('asset-list')).some(node => node.textContent === 'Try describing again')); assert.doesNotMatch(ui.get('feedback').textContent, /described|looked/);
+});
+
+test('the notice at the end says how many descriptions worked', async () => {
+  const ui = await createStoryboard({ available: true });
+  ui.finish(0, { description: 'A bench.', warnings: [] }); await nextTask(); await nextTask(); ui.finish(1, { error: 'This picture could not be read.' }, false); await nextTask(); await nextTask(); ui.finish(2, { description: 'A door.', warnings: [] }); await nextTask(); await nextTask();
+  assert.match(ui.get('feedback').textContent, /described 2 of 3 files/); assert.deepEqual(statuses(ui)[1], ['This picture could not be read.', 'error']);
+  assert.equal(ui.get('frames-describe').hidden, false, 'and it can be tried again'); const again = ui.click('frames-describe'); await nextTask(); ui.finish(3, { error: 'Still not.' }, false); await again;
+  assert.match(ui.get('feedback').textContent, /could not describe the file\. You can write the text yourself/);
+});
+
+test('projects saved with the old “does not advertise image support” errors open without them', async () => {
+  const ui = await createStoryboard(), saved = await ui.export();
+  for (const media of saved.media) Object.assign(media, { error: true, status: 'Model hf.co/x:Q4 does not advertise image support. Choose an installed vision model to describe uploaded pictures or sampled video frames. Your existing description has been kept.' });
+  saved.media[2].status = 'This picture could not be read.';
+  const fresh = await createUI({ available: false }); await fresh.import(saved); assert.deepEqual(statuses(fresh), [['This picture could not be read.', 'error']]);
 });
 
 test('a storyboard survives saving and reopening, pictures and all', async () => {
